@@ -1093,9 +1093,21 @@ class GlobalRNAKineticsModel(nn.Module):
         })
 
 
-# What `torch.nn.functional.poisson_nll_loss` adds to the mean before taking its logarithm. Used
-# for the negative binomial too, so that a predicted mean of zero is handled alike by both.
-POISSON_LOG_EPS = 1e-8
+def _get_reads_times_log_mean(predicted_reads: torch.Tensor, reads: torch.Tensor) -> torch.Tensor:
+    """
+    `reads * log(predicted_reads)`, taken as zero wherever the count is zero.
+
+    Exact rather than `reads * log(predicted_reads + eps)`. The offset caps what a count can cost
+    at `reads * -log(eps)` once its predicted mean falls below eps, so the loss turns flat there
+    and has stationary points that are not optima of the likelihood; a fit stopped on one reports
+    a loss below the likelihood's. A zero mean under a positive count is an infinite loss,
+    which is the likelihood's value, and which the optimizers treat as a rejected step.
+    `torch.xlogy` is not used because its gradient is NaN at a zero count and a zero mean; the
+    inner `where` keeps the discarded branch finite for the same reason.
+    """
+    has_reads = reads > 0
+    safe_mean = torch.where(has_reads, predicted_reads, torch.ones_like(predicted_reads))
+    return torch.where(has_reads, reads * torch.log(safe_mean), torch.zeros_like(reads))
 
 
 def get_count_negative_log_likelihood(predicted_reads: torch.Tensor,
@@ -1109,13 +1121,16 @@ def get_count_negative_log_likelihood(predicted_reads: torch.Tensor,
     zero is the Poisson distribution, the limit the negative binomial tends to, and takes the
     Poisson formula since the general one divides by the dispersion. None is zero throughout.
 
-    Where the dispersion is positive, the terms that do not involve the mean are left out. With
-    the dispersion fixed they are the same constant under every hypothesis, and their `lgamma`
-    calls would make up most of the cost of each evaluation on a genome-wide model.
+    Terms that do not involve the mean are left out, `log(reads!)` under the Poisson distribution
+    and the `lgamma` terms under the negative binomial. With the dispersion fixed they are the
+    same constant under every hypothesis, so the loss is the negative log-likelihood up to a
+    constant that depends on the counts alone. Differences between losses on the same counts, as
+    in the likelihood ratio test, are exact; the loss itself is not an absolute log-likelihood.
+    The `lgamma` calls would also make up most of the cost of each evaluation on a genome-wide
+    model.
     """
     def get_poisson_loss() -> torch.Tensor:
-        return functional.poisson_nll_loss(predicted_reads, reads, log_input=False, full=True,
-                                           reduction='none')
+        return predicted_reads - _get_reads_times_log_mean(predicted_reads, reads)
 
     if dispersion is None or not torch.any(dispersion > 0):
         return get_poisson_loss().sum()
@@ -1130,7 +1145,7 @@ def get_count_negative_log_likelihood(predicted_reads: torch.Tensor,
     # Written with log1p so that a small dispersion loses no precision: this term tends to the
     # predicted mean itself, which is the Poisson one.
     mean_dependent_term = ((reads + inverse_dispersion) * torch.log1p(positive_dispersion * predicted_reads)
-                           - reads * torch.log(predicted_reads + POISSON_LOG_EPS))
+                           - _get_reads_times_log_mean(predicted_reads, reads))
     # Every dispersion DESeq2 estimates is positive, so the Poisson formula is needed only where
     # zero and positive dispersions are mixed.
     if torch.all(is_overdispersed):
