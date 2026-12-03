@@ -1,5 +1,35 @@
 #!/usr/bin/env Rscript
 
+# Genomic features from a GTF: introns and constitutive exons.
+#
+# We define an intron as a region of a gene that is not exonic in any of the gene's transcripts
+# (the gene range minus the union of its exons). This is conservative, so that reads from exons of
+# any isoform do not end up in the intron coverage. Introns shorter than --min_intron_length or
+# overlapping more than one gene are dropped. The remaining introns are numbered 5' to 3' within
+# each gene, and then split into kept ones (introns.bed/.gtf) and blacklisted ones
+# (blacklisted_introns.bed/.gtf, with the reason in the blacklist_reason attribute):
+#
+# - alternative_tss: the 3' end lies within --tss_blacklist_margin bp upstream of a transcription
+#   start site of the same gene. Transcription starting there adds reads at the intron's 3' end.
+# - non_canonical_acceptor: the gene has an Ensembl canonical transcript (tag Ensembl_canonical,
+#   present in Ensembl and GENCODE GTFs) and none of its introns ends at this intron's 3' end or
+#   up to --canonical_acceptor_max_distance bp downstream of it. Such an intron usually ends at
+#   an exon of a minor isoform. Most transcripts are spliced at an acceptor further downstream,
+#   so the elongation in between would look like unspliced RNA. The default tolerance of 50 bp
+#   keeps introns whose 3' end is a minor acceptor just upstream of the canonical one, since
+#   transcribing 50 bp takes Pol II only about a second.
+#   If the GTF has no Ensembl_canonical tag (older releases, other annotation sources), this
+#   filter is skipped and genomic_features_warning.txt is written.
+#
+# Numbering precedes the split, so a kept intron keeps its name whatever is blacklisted. If the
+# annotation does not fit the data well, a custom GTF (for example built from the splice
+# junctions observed in the samples) can be used instead.
+#
+# We define a constitutive exon as a stretch of a gene that is exonic in every one of its
+# transcripts (the gene's exons cut into disjoint pieces, keeping the pieces shared by all
+# transcripts, at least --min_constitutive_exon_length bp long). They are written to
+# constitutive_exons.bed/.gtf for inspection only; nothing else in the pipeline reads them.
+
 library(argparse)
 library(rtracklayer)
 library(GenomicRanges)
@@ -32,8 +62,27 @@ parser$add_argument("--tss_blacklist_margin",
                                  "of another isoform of the same gene). Such introns carry a",
                                  "spurious 3' coverage spike from alt-promoter Pol II loading.",
                                  "Set to 0 to disable blacklisting."))
+parser$add_argument("--no_canonical_acceptor_filter",
+                    action = "store_false",
+                    dest = "canonical_acceptor_filter",
+                    help = paste("Disable blacklisting introns whose 3' end is not an intron 3' end of",
+                                 "the gene's Ensembl canonical transcript (tag Ensembl_canonical, set in",
+                                 "Ensembl and GENCODE GTFs). Such an intron typically ends at an exon of",
+                                 "a minor isoform, so most transcripts are spliced at an acceptor further",
+                                 "downstream and the elongation in between shows up as unspliced RNA.",
+                                 "Without the tag in the GTF the filter is skipped with a warning."))
+parser$add_argument("--canonical_acceptor_max_distance",
+                    type = "integer",
+                    default = 50,
+                    help = paste("Largest distance in bp from an intron's 3' end downstream to an",
+                                 "intron 3' end of the canonical transcript for the intron not to be",
+                                 "blacklisted as non_canonical_acceptor. Set to 0 to require an exact",
+                                 "match."))
 
 args <- parser$parse_args()
+if (args$canonical_acceptor_max_distance < 0) {
+  stop("--canonical_acceptor_max_distance must be non-negative.")
+}
 
 register(SnowParam(workers = args$threads, type = "SOCK", progressbar = FALSE))
 
@@ -91,6 +140,43 @@ transcript_spans <- unlist(range(split(exons_with_transcript, exons_with_transcr
 tss_points <- resize(transcript_spans, width = 1L, fix = "start")
 tss_points$gene_id <- exons_with_transcript$gene_id[
   match(names(tss_points), exons_with_transcript$transcript_id)]
+
+# 3' ends of the introns of each gene's Ensembl canonical transcript. rtracklayer keeps only one
+# value of the repeated `tag` attribute, so the tag is read from the GTF text instead.
+read_canonical_transcript_ids <- function(gtf_path) {
+  ids <- character(0)
+  readr::read_lines_chunked(
+    gtf_path,
+    readr::SideEffectChunkCallback$new(function(lines, pos) {
+      lines <- lines[grepl("\ttranscript\t", lines) &
+                       grepl('tag "Ensembl_canonical"', lines, fixed = TRUE)]
+      ids <<- c(ids, sub('.*transcript_id "([^"]+)".*', "\\1", lines))
+    }),
+    chunk_size = 100000)
+  unique(ids)
+}
+
+canonical_acceptors <- NULL
+genomic_features_warnings <- character(0)
+if (args$canonical_acceptor_filter) {
+  canonical_ids <- read_canonical_transcript_ids(args$gtf)
+  if (length(canonical_ids) == 0) {
+    genomic_features_warnings <- c(genomic_features_warnings, paste(
+      "The GTF has no transcripts tagged Ensembl_canonical, so introns whose 3' end is not an",
+      "acceptor of the canonical transcript were not blacklisted. Older Ensembl and GENCODE",
+      "releases and annotations from other sources lack the tag. Some introns may then end at",
+      "an exon of a minor isoform and include elongation past it as apparently unspliced RNA."))
+  } else {
+    canonical_exons <- exons_with_transcript[exons_with_transcript$transcript_id %in% canonical_ids]
+    canonical_exons_by_transcript <- split(canonical_exons, canonical_exons$transcript_id)
+    canonical_introns <- unlist(psetdiff(unlist(range(canonical_exons_by_transcript)),
+                                         canonical_exons_by_transcript))
+    canonical_introns$gene_id <- canonical_exons$gene_id[
+      match(names(canonical_introns), canonical_exons$transcript_id)]
+    canonical_acceptors <- resize(canonical_introns, width = 1L, fix = "end")
+    canonical_genes <- unique(canonical_exons$gene_id)
+  }
+}
 
 # Extract introns
 introns_by_gene <- bplapply(
@@ -189,11 +275,12 @@ for (feature_name in names(features_list)) {
     mcols(features)$intron_id <- features$name
     features$type <- "intron"
 
-    # Flag introns whose 3' end lies within tss_blacklist_margin bp upstream of an alternative
-    # TSS of the same gene (see TSS computation above). The intron numbering / IDs are assigned
-    # over the full set before this split, so kept introns keep stable positional IDs (the
-    # numbering may have gaps where blacklisted introns were removed).
-    blacklist_reason <- rep(NA_character_, length(features))
+    # Blacklisting. The intron numbering / IDs are assigned over the full set before this split,
+    # so kept introns keep stable positional IDs (with gaps where introns were blacklisted).
+    #
+    # Alternative TSS: the 3' end lies within tss_blacklist_margin bp upstream of a TSS of the
+    # same gene (see TSS computation above).
+    alt_tss_transcript <- rep(NA_character_, length(features))
     if (args$tss_blacklist_margin > 0) {
       intron_downstream <- flank(features, width = args$tss_blacklist_margin, start = FALSE)
       hits <- findOverlaps(intron_downstream, tss_points, ignore.strand = FALSE)
@@ -202,18 +289,43 @@ for (feature_name in names(features_list)) {
         reason_by_intron <- tapply(names(tss_points)[subjectHits(hits)],
                                    queryHits(hits),
                                    function(tx) paste(sort(unique(tx)), collapse = ","))
-        blacklist_reason[as.integer(names(reason_by_intron))] <- unname(reason_by_intron)
+        alt_tss_transcript[as.integer(names(reason_by_intron))] <- unname(reason_by_intron)
       }
     }
+    is_alt_tss <- !is.na(alt_tss_transcript)
 
+    # Non-canonical acceptor: the gene has a canonical transcript, and none of its introns ends
+    # at this one's 3' end or within canonical_acceptor_max_distance bp downstream of it (a
+    # single-exon canonical transcript has none). Only downstream is searched: canonical exons
+    # are part of the exon union, so a canonical acceptor cannot lie inside the intron. Genes
+    # without a canonical transcript are left alone.
+    is_non_canonical_acceptor <- rep(FALSE, length(features))
+    if (!is.null(canonical_acceptors)) {
+      intron_acceptors <- resize(features, width = 1L, fix = "end")
+      acceptor_windows <- resize(intron_acceptors, width = args$canonical_acceptor_max_distance + 1L,
+                                 fix = "start")
+      hits <- findOverlaps(acceptor_windows, canonical_acceptors, ignore.strand = FALSE)
+      hits <- hits[features$gene_id[queryHits(hits)] == canonical_acceptors$gene_id[subjectHits(hits)]]
+      has_canonical <- features$gene_id %in% canonical_genes
+      is_non_canonical_acceptor <- has_canonical & !(seq_along(features) %in% queryHits(hits))
+    }
+
+    blacklist_reason <- ifelse(is_alt_tss & is_non_canonical_acceptor, "alternative_tss;non_canonical_acceptor",
+                               ifelse(is_alt_tss, "alternative_tss",
+                                      ifelse(is_non_canonical_acceptor, "non_canonical_acceptor", NA_character_)))
     blacklist_mask <- !is.na(blacklist_reason)
     kept_introns <- features[!blacklist_mask]
     blacklisted_introns <- features[blacklist_mask]
-    blacklisted_introns$alt_tss_transcript <- blacklist_reason[blacklist_mask]
+    blacklisted_introns$blacklist_reason <- blacklist_reason[blacklist_mask]
+    blacklisted_introns$alt_tss_transcript <- ifelse(is_alt_tss[blacklist_mask],
+                                                     alt_tss_transcript[blacklist_mask], "")
 
     message(sprintf(
-      "Introns: %d total, %d blacklisted (alt-TSS within %d bp of 3' end), %d kept.",
-      length(features), length(blacklisted_introns), args$tss_blacklist_margin, length(kept_introns)))
+      paste("Introns: %d total, %d blacklisted (%d alt-TSS within %d bp of 3' end,",
+            "%d non-canonical acceptor beyond %d bp, %d both), %d kept."),
+      length(features), length(blacklisted_introns), sum(is_alt_tss), args$tss_blacklist_margin,
+      sum(is_non_canonical_acceptor), args$canonical_acceptor_max_distance,
+      sum(is_alt_tss & is_non_canonical_acceptor), length(kept_introns)))
 
     rtracklayer::export(kept_introns, file.path(output_folder, "introns.bed"), format = "BED")
     rtracklayer::export(kept_introns, file.path(output_folder, "introns.gtf"), format = "GTF")
@@ -221,5 +333,10 @@ for (feature_name in names(features_list)) {
     rtracklayer::export(blacklisted_introns, file.path(output_folder, "blacklisted_introns.gtf"), format = "GTF")
   }
 
+}
+
+if (length(genomic_features_warnings) > 0) {
+  writeLines(genomic_features_warnings, file.path(output_folder, "genomic_features_warning.txt"))
+  warning(paste(genomic_features_warnings, collapse = "\n"))
 }
 

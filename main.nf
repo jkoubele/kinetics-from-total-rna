@@ -35,6 +35,9 @@ workflow {
         if (!['ensembl', 'gencode'].contains(params.gtf_source)) {
             error("Invalid 'gtf_source' value: ${params.gtf_source}. Must be 'ensembl' or 'gencode'.")
         }
+        if (!(params.canonical_acceptor_max_distance instanceof Integer) || params.canonical_acceptor_max_distance < 0) {
+            error("Invalid 'canonical_acceptor_max_distance' value: ${params.canonical_acceptor_max_distance}. Must be a non-negative integer.")
+        }
 
         preproc_out = preprocessing_workflow(
             params.samplesheet,
@@ -47,7 +50,8 @@ workflow {
             params.star_index,
             params.salmon_index,
             params.ignore_tx_version,
-            params.genomic_features_dir)
+            params.genomic_features_dir,
+            params.canonical_acceptor_max_distance)
     }
 
     if (['model', 'all'].contains(params.stage)) {
