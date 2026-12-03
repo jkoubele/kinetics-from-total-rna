@@ -43,6 +43,7 @@ process ExtractGenomicFeatures {
     input:
     path gtf
     val precomputed_genomic_features_dir
+    val canonical_acceptor_max_distance
 
     output:
         path('introns.bed'), emit: introns_bed_file
@@ -53,6 +54,9 @@ process ExtractGenomicFeatures {
         // precomputed-features branch, which doesn't produce them, doesn't fail.
         path('blacklisted_introns.bed'), optional: true
         path('blacklisted_introns.gtf'), optional: true
+        // Written only when the GTF has no Ensembl_canonical tags, in which case introns ending at
+        // a non-canonical acceptor are not blacklisted.
+        path('genomic_features_warning.txt'), optional: true, emit: warning
         path("protein_coding_genes.csv"), emit: protein_coding_gene_names
         path("all_genes.csv"), emit: all_genes
 
@@ -66,11 +70,15 @@ process ExtractGenomicFeatures {
     cp ${precomputed_genomic_features_dir}/constitutive_exons.gtf .
     cp ${precomputed_genomic_features_dir}/protein_coding_genes.csv .
     cp ${precomputed_genomic_features_dir}/all_genes.csv .
+    if [ -f ${precomputed_genomic_features_dir}/genomic_features_warning.txt ]; then
+        cp ${precomputed_genomic_features_dir}/genomic_features_warning.txt .
+    fi
     """
     } else {
     """
     extract_genomic_features_from_gtf.R \
         --gtf $gtf \
+        --canonical_acceptor_max_distance ${canonical_acceptor_max_distance} \
         --threads ${task.cpus}
     """
     }
@@ -430,6 +438,7 @@ workflow preprocessing_workflow {
         salmon_index
         ignore_tx_version
         genomic_features_dir
+        canonical_acceptor_max_distance
 
     main:
         def gtf_channel = Channel.value(file(gtf_file))
@@ -484,7 +493,11 @@ workflow preprocessing_workflow {
         def tx2gene_out = PrepareTx2Gene(gtf_channel)
         def fai_index = CreateGenomeFastaIndex(genome_fasta_channel).genome_fai_file
 
-        def genomic_features = ExtractGenomicFeatures(gtf_channel, Channel.value(genomic_features_dir ?: ''))
+        def genomic_features = ExtractGenomicFeatures(
+            gtf_channel,
+            Channel.value(genomic_features_dir ?: ''),
+            canonical_acceptor_max_distance)
+        genomic_features.warning.subscribe { warning_file -> log.warn warning_file.text.trim() }
 
         def fastqc_out = samples.map{sample, fq1, fq2, strand, is_paired -> tuple(sample, fq1, fq2, is_paired)} | FastQC
         def fastqc_out_aggregated = fastqc_out.fastqc_reports.collect()

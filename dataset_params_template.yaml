@@ -10,6 +10,17 @@ transcriptome_fasta: "/path/to/transcriptome/fasta"
 gtf_source: "ensembl" # Either 'ensembl' or 'gencode'.
 
 genomic_features_dir: null # Optional path to a pre-computed genomic features folder (output of ExtractGenomicFeatures). Reusable across datasets that share the same genome annotation.
+
+# We define an intron as a part of a gene that is not exonic in any of the gene's isoforms. An exon
+# of a minor isoform can then end an intron at an acceptor that most transcripts do not use. They are
+# spliced further downstream instead, and the transcription in between would look like unspliced RNA.
+# We therefore leave out introns whose 3' end is farther than this many bp upstream of every intron
+# 3' end of the gene's canonical transcript (Ensembl_canonical tag of Ensembl and GENCODE GTFs).
+# Minor acceptors a few bp from the canonical one are common and harmless, and those that are not are
+# usually kilobases away, so the exact value matters little. Set to 0 to require an exact match.
+# If genomic_features_dir is given, its introns are used as they are and this value is ignored.
+canonical_acceptor_max_distance: 50
+
 star_index: null # Optional path to existing STAR index.
 salmon_index: null # Optional path to existing Salmon index.
 salmon_index_with_decoy: false  # If true, use decoy-aware Salmon indexing.

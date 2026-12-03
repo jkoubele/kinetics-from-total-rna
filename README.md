@@ -245,6 +245,12 @@ and filling it according to the comments. We will now discuss several parameter 
   We are using [tximport](https://bioconductor.org/packages/release/bioc/html/tximport.html) package to import transcript abundances from Salmon. Tximport requires
   argument *ignoreTxVersion*, which typically should be true for human or mouse reference annotation from Ensemble, and false 
   for most other references. 
+
+  Introns are taken from the annotation, as the parts of a gene that are not exonic in any of its transcripts.
+  Introns ending next to an alternative transcription start site, or more than ```canonical_acceptor_max_distance```
+  bp (50 by default) upstream of every 3' splice site of the gene's canonical transcript (*Ensembl_canonical* tag of
+  Ensembl and Gencode GTFs), are left out; GTFs without the tag skip the second filter with a warning. See the header of
+  [extract_genomic_features_from_gtf.R](bin/extract_genomic_features_from_gtf.R) for details.
 * **STAR and Salmon indices**: You can optionally pre-build the STAR index and/or Salmon index yourself and provide the
   path to it. If no path
   is provided (the parameter is left ```null```), the index will be built from the provided genome/transcriptome files.
