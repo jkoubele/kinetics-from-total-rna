@@ -1,3 +1,8 @@
+// Introns shorter than this many bp are not modeled. Preprocessing trims edge_margin()
+// (workflows/preprocessing.nf) from both intron ends, so this should leave a window of reasonable
+// length after the trim.
+def min_intron_length() { 350 }
+
 process WriteDesignMetadata {
     publishDir "${params.outdir}/modeling/${params.model_run_id}/design_metadata", mode: 'copy'
 
@@ -60,7 +65,7 @@ process GetModeledGenes {
     publishDir "${params.outdir}/modeling/${params.model_run_id}/modeled_genes", mode: 'copy'
 
     input:
-    tuple(path(gene_names), path(modelable_genes), path(modelable_introns))
+    tuple(path(gene_names), path(modelable_genes), path(modelable_introns), path(introns_bed))
 
     output:
     path("gene_chunks/modeled_genes_chunk_*.tsv"), emit: gene_names_chunks
@@ -74,6 +79,8 @@ process GetModeledGenes {
     --input_gene_names $gene_names \
     --modelable_genes $modelable_genes \
     --modelable_introns $modelable_introns \
+    --introns_bed $introns_bed \
+    --min_intron_length ${min_intron_length()} \
     --output_folder .
     """
 }
@@ -1279,6 +1286,7 @@ workflow modeling_workflow {
             gene_names_file_input
                 .combine(modelable_genes_input)
                 .combine(modelable_introns_input)
+                .combine(introns_bed_file_input)
         )
 
         // The coverage models have no read counts in their likelihood, so the dispersions are

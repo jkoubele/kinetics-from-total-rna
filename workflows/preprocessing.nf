@@ -1,7 +1,7 @@
 // bp trimmed from each intron edge. Shared between the intronic-read overlap
 // threshold (ExtractIntronicReads) and the coverage rescaling window
 // (RescaleCoverage) so the two stay coupled.
-def edge_margin() { 10 }
+def edge_margin() { 135 }
 
 process FastQC {
     tag "$sample"
