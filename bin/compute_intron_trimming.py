@@ -101,8 +101,7 @@ def trim_introns(introns_df: pd.DataFrame,
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--introns_tsv',
                         type=Path,
                         required=True,

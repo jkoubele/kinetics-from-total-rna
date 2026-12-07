@@ -1,7 +1,9 @@
-// bp trimmed from each intron edge. Shared between the intronic-read overlap
-// threshold (ExtractIntronicReads) and the coverage rescaling window
-// (RescaleCoverage) so the two stay coupled.
+// bp trimmed from each intron edge by RescaleCoverage.
 def edge_margin() { 10 }
+
+// A fragment is intronic when its 3' end lies at least this many bp inside a kept intron (see
+// extract_intronic_reads.py).
+def junction_padding() { 5 }
 
 // Intron trimming (see compute_intron_trimming.py): the 5' trim is this quantile of the fragment
 // length, estimated from the paired-end samples, or the single-end default when there are none.
@@ -174,21 +176,6 @@ process PrepareTx2Gene {
     """
 }
 
-process CreateGenomeFastaIndex {
-    publishDir "${params.outdir}/preprocessing/genome_fai", mode: 'copy'
-
-    input:
-    path genome_fasta
-
-    output:
-    path("*.fai"), emit: genome_fai_file
-
-    script:
-    """
-    samtools faidx $genome_fasta
-    """
-}
-
 process STARAlign {
     publishDir { "${params.outdir}/preprocessing/STAR/${sample}" }, mode: 'copy'
     tag "$sample"
@@ -227,8 +214,8 @@ process ExtractIntronicReads {
 
     output:
         tuple val(sample), path("intronic_reads_sorted.bam"), emit:  intronic_bam_files
-        tuple val(sample), path("intronic_reads_plus_strand.bed.gz"), path("intronic_reads_minus_strand.bed.gz"),  emit:  intronic_bed_files
-        tuple val(sample), path("${sample}.intron_read_counts.tsv"), emit:  intron_read_counts
+        path("intronic_reads_sorted.bam.bai")
+        tuple val(sample), path("intronic_points_plus_strand.bedGraph.gz"), path("intronic_points_minus_strand.bedGraph.gz"), emit: intronic_points
 
     script:
     def paired_arg = is_paired ? "" : "--unpaired_sequencing"
@@ -237,19 +224,11 @@ process ExtractIntronicReads {
         --input_bam $bam_file \\
         --introns_tsv $introns_tsv \\
         --strandedness $strand \\
-        --edge_margin ${edge_margin()} \\
+        --junction_padding ${junction_padding()} \\
         $paired_arg
 
-    mv intron_read_counts.tsv ${sample}.intron_read_counts.tsv
-
-    sort -k 1,1 -k 2,2n intronic_reads_plus_strand.bed > tmp_plus_strand.bed
-    mv tmp_plus_strand.bed intronic_reads_plus_strand.bed
-
-    sort -k 1,1 -k 2,2n intronic_reads_minus_strand.bed > tmp_minus_strand.bed
-    mv tmp_minus_strand.bed intronic_reads_minus_strand.bed
-
-    pigz -p ${task.cpus} -f intronic_reads_plus_strand.bed
-    pigz -p ${task.cpus} -f intronic_reads_minus_strand.bed
+    pigz -p ${task.cpus} -f intronic_points_plus_strand.bedGraph
+    pigz -p ${task.cpus} -f intronic_points_minus_strand.bedGraph
     """
 }
 
@@ -340,36 +319,6 @@ process ComputeIntronTrimming {
         --three_prime_trim ${three_prime_trim()} \
         --single_end_five_prime_trim ${single_end_five_prime_trim()} \
         $five_prime_trim_arg
-    """
-}
-
-process ComputeCoverage {
-    publishDir { "${params.outdir}/preprocessing/bed_graph_intron_coverage/${sample}" }, mode: 'copy'
-    tag "$sample"
-
-    input:
-        tuple val(sample), path(bed_file_plus), path(bed_file_minus), path(genome_fai_file)
-
-    output:
-        tuple val(sample), path("coverage_plus.bedGraph.gz"), path("coverage_minus.bedGraph.gz"), emit: bed_graph_files
-
-    script:
-    """
-    bedtools genomecov \
-        -bga \
-        -split \
-        -i $bed_file_plus \
-        -g $genome_fai_file \
-        > coverage_plus.bedGraph
-        pigz -p ${task.cpus} -f coverage_plus.bedGraph
-
-    bedtools genomecov \
-        -bga \
-        -split \
-        -i $bed_file_minus \
-        -g $genome_fai_file \
-        > coverage_minus.bedGraph
-        pigz -p ${task.cpus} -f coverage_minus.bedGraph
     """
 }
 
@@ -529,7 +478,6 @@ workflow preprocessing_workflow {
             }
 
         def tx2gene_out = PrepareTx2Gene(gtf_channel)
-        def fai_index = CreateGenomeFastaIndex(genome_fasta_channel).genome_fai_file
 
         def genomic_features = ExtractGenomicFeatures(
             gtf_channel,
@@ -574,10 +522,7 @@ workflow preprocessing_workflow {
                                                    channel.value(intron_five_prime_trim ?: ''))
        intron_trimming.warning.subscribe { warning_file -> log.warn warning_file.text.trim() }
 
-       def bed_graph_coverage = extracted_intronic_reads.intronic_bed_files
-       .combine(fai_index)| ComputeCoverage
-
-       def rescaled_coverage = bed_graph_coverage.bed_graph_files
+       def rescaled_coverage = extracted_intronic_reads.intronic_points
        .join(extracted_intronic_reads.intron_read_counts)
        .combine(genomic_features.introns_tsv)| RescaleCoverage
 
