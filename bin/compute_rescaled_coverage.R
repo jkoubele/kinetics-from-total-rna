@@ -3,11 +3,12 @@
 # Intron counts and binned coverage of one sample, from the fragments' 3' points
 # (extract_intronic_reads.py) inside the trimmed introns (compute_intron_trimming.py).
 #
-# The count of an intron is the number of points in its trimmed region. The region is split into
-# --num_bins bins of equal length, numbered from the 5' end, which need not fall on base
-# boundaries. The points at a base are shared among the bins that base overlaps, in proportion to
-# the overlap: with fewer bases than bins a base is spread over several bins, otherwise only a base
-# that straddles a bin boundary is split, between two. The bins therefore sum to the intron's count.
+# The intronic read count of an intron is the number of fragments whose point lies in its trimmed
+# region. The region is split into --num_bins bins of equal length, numbered from the 5' end, which
+# need not fall on base boundaries. The points at a base are shared among the bins that base
+# overlaps, in proportion to the overlap: with fewer bases than bins a base is spread over several
+# bins, otherwise only a base that straddles a bin boundary is split, between two. The bins
+# therefore sum to the intron's intronic read count.
 #
 # Writes <basename>.parquet (column intron_id and one column per bin) and
 # <basename>.intron_read_counts.tsv (columns intron_id and count).
