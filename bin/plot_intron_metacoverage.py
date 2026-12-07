@@ -156,7 +156,7 @@ if __name__ == "__main__":
     for file in tqdm(args.coverage_data_folder.iterdir(), desc='Loading coverage data'):
         if file.suffix != '.parquet':
             continue
-        coverage_df = pd.read_parquet(file).set_index('intron_name')
+        coverage_df = pd.read_parquet(file).set_index('intron_id')
         coverages_by_sample[file.stem] = coverage_df
 
     if args.samplesheet is not None and args.design_formula is not None:

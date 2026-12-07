@@ -135,6 +135,11 @@ if __name__ == '__main__':
                         type=int,
                         default=None,
                         help="5' trim in bp. Overrides the estimate from the fragment lengths.")
+    parser.add_argument('--junction_padding',
+                        type=int,
+                        required=True,
+                        help='The --junction_padding of extract_intronic_reads.py. Both trims must be at '
+                             'least this long.')
     parser.add_argument('--output_folder',
                         type=Path,
                         default=Path('.'))
@@ -144,10 +149,8 @@ if __name__ == '__main__':
         raise ValueError('--sample_names, --fragment_length_files and --is_paired differ in length.')
     if not 0 < args.fragment_length_quantile < 1:
         raise ValueError('--fragment_length_quantile must lie strictly between 0 and 1.')
-    for name in ['three_prime_trim', 'single_end_five_prime_trim', 'five_prime_trim']:
-        value = getattr(args, name)
-        if value is not None and value < 0:
-            raise ValueError(f'--{name} must be non-negative.')
+    if args.junction_padding < 0:
+        raise ValueError('--junction_padding must be non-negative.')
 
     output_folder: Path = args.output_folder
     output_folder.mkdir(exist_ok=True, parents=True)
@@ -193,6 +196,14 @@ if __name__ == '__main__':
             f"No sample is paired-end, so the fragment length is not observed and the 5' intron "
             f"trim is the default of {five_prime_trim} bp. If the fragment length of the library "
             f"is known, set intron_five_prime_trim to its {args.fragment_length_quantile} quantile.")
+
+    # The fragments counted in a trimmed intron have to be among those removed before Salmon, which
+    # are the ones at least junction_padding bp inside the intron, or exon and intron counts would
+    # share fragments.
+    for name, trim in [("5'", five_prime_trim), ("3'", args.three_prime_trim)]:
+        if trim < args.junction_padding:
+            raise ValueError(f"The {name} intron trim of {trim} bp is shorter than the junction "
+                             f"padding of {args.junction_padding} bp.")
 
     pd.DataFrame([{
         'five_prime_trim': five_prime_trim,

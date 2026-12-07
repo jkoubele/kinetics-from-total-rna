@@ -78,7 +78,7 @@ if __name__ == "__main__":
     for sample in tqdm(dataset_metadata.sample_names, desc='Loading coverage data'):
         sample_coverage_df = pd.read_parquet(
             args.coverage_data_folder / f'{sample}.parquet'
-        ).set_index('intron_name')
+        ).set_index('intron_id')
         coverage_df_by_sample[sample] = sample_coverage_df.loc[intron_names]
 
     coverage = torch.tensor(

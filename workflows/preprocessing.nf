@@ -1,8 +1,6 @@
-// bp trimmed from each intron edge by RescaleCoverage.
-def edge_margin() { 10 }
-
 // A fragment is intronic when its 3' end lies at least this many bp inside a kept intron (see
-// extract_intronic_reads.py).
+// extract_intronic_reads.py). Both intron trims must be at least as long, so that the fragments
+// counted in a trimmed intron are among those removed before Salmon.
 def junction_padding() { 5 }
 
 // Intron trimming (see compute_intron_trimming.py): the 5' trim is this quantile of the fragment
@@ -318,6 +316,7 @@ process ComputeIntronTrimming {
         --fragment_length_quantile ${fragment_length_quantile()} \
         --three_prime_trim ${three_prime_trim()} \
         --single_end_five_prime_trim ${single_end_five_prime_trim()} \
+        --junction_padding ${junction_padding()} \
         $five_prime_trim_arg
     """
 }
@@ -327,20 +326,19 @@ process RescaleCoverage {
     tag "$sample"
 
     input:
-        tuple val(sample), path(bedgraph_file_plus), path(bedgraph_file_minus), path(intron_counts_file), path(introns_tsv)
+        tuple val(sample), path(bedgraph_file_plus), path(bedgraph_file_minus), path(introns_trimmed_tsv)
 
     output:
     path("${sample}.parquet"), emit: coverage_parquet_file
+    tuple val(sample), path("${sample}.intron_read_counts.tsv"), emit: intron_read_counts
 
     script:
     """
     compute_rescaled_coverage.R \
         --bed_graph_plus $bedgraph_file_plus \
         --bed_graph_minus $bedgraph_file_minus \
-        --introns_tsv $introns_tsv \
-        --output_file_basename $sample \
-        --introns_count_file $intron_counts_file \
-        --edge_margin ${edge_margin()}
+        --introns_trimmed_tsv $introns_trimmed_tsv \
+        --output_file_basename $sample
     """
 }
 
@@ -523,10 +521,9 @@ workflow preprocessing_workflow {
        intron_trimming.warning.subscribe { warning_file -> log.warn warning_file.text.trim() }
 
        def rescaled_coverage = extracted_intronic_reads.intronic_points
-       .join(extracted_intronic_reads.intron_read_counts)
-       .combine(genomic_features.introns_tsv)| RescaleCoverage
+       .combine(intron_trimming.introns_trimmed_tsv) | RescaleCoverage
 
-       def rescaled_coverage_combined = rescaled_coverage.collect()
+       def rescaled_coverage_combined = rescaled_coverage.coverage_parquet_file.collect()
 
        def metacoverage_plot_input = rescaled_coverage.coverage_parquet_file
        .collect()
@@ -537,7 +534,7 @@ workflow preprocessing_workflow {
        IntronMetacoveragePlots(metacoverage_plot_input)
 
        def data_aggregation =  salmon_quant_out.salmon_quant
-       .join(extracted_intronic_reads.intron_read_counts)
+       .join(rescaled_coverage.intron_read_counts)
        .collect(flat: false).map { list_of_tuples ->
             def list_of_tuples_sorted = list_of_tuples.sort { it[0] }
             def sample_names = list_of_tuples_sorted*.getAt(0)

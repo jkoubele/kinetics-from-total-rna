@@ -298,7 +298,7 @@ def load_gene_data_list(modeled_genes_file: Path,
     coverage_df_by_sample: dict[str, pd.DataFrame] = {}
     for sample_name in tqdm(sample_names, desc='Loading coverage data'):
         coverage_df = pd.read_parquet(coverage_folder / f'{sample_name}.parquet')
-        coverage_df = coverage_df.set_index('intron_name')
+        coverage_df = coverage_df.set_index('intron_id')
         coverage_df_by_sample[sample_name] = coverage_df
 
     gene_data_list: list[GeneData] = []
@@ -371,7 +371,7 @@ def load_intron_coverage_list(
     coverage_df_by_sample: dict[str, pd.DataFrame] = {}
     for sample_name in tqdm(sample_names, desc='Loading coverage data'):
         coverage_df = pd.read_parquet(coverage_folder / f'{sample_name}.parquet')
-        coverage_df = coverage_df.set_index('intron_name')
+        coverage_df = coverage_df.set_index('intron_id')
         coverage_df_by_sample[sample_name] = coverage_df
 
     intron_data_list: list[IntronData] = []
