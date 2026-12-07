@@ -390,7 +390,7 @@ process FindModelableGenes {
     publishDir "${params.outdir}/preprocessing/modelable_genes", mode: 'copy'
 
     input:
-        tuple path(exon_counts_tsv), path(intron_counts_tsv), path(all_genes_csv), path(introns_tsv)
+        tuple path(exon_counts_tsv), path(intron_counts_tsv), path(all_genes_csv), path(introns_trimmed_tsv)
 
     output:
     path("modelable_genes.tsv"), emit: modelable_genes
@@ -403,7 +403,7 @@ process FindModelableGenes {
         --exon_counts_tsv $exon_counts_tsv \
         --intron_counts_tsv $intron_counts_tsv \
         --all_genes_csv $all_genes_csv \
-        --introns_tsv $introns_tsv \
+        --introns_trimmed_tsv $introns_trimmed_tsv \
         --output_folder .
     """
 }
@@ -549,7 +549,7 @@ workflow preprocessing_workflow {
        def find_modelable_genes_input =  data_aggregation.exon_counts
        .combine(data_aggregation.intron_counts)
        .combine(genomic_features.all_genes)
-       .combine(genomic_features.introns_tsv)
+       .combine(intron_trimming.introns_trimmed_tsv)
 
        def modelable_genes_output = FindModelableGenes(find_modelable_genes_input)
 

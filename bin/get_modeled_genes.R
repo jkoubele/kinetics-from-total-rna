@@ -11,6 +11,8 @@ parser$add_argument("--modelable_introns", required = TRUE, help = "Path to TSV 
 parser$add_argument("--output_folder", required = TRUE, help = "Directory to write output chunked CSV files.")
 parser$add_argument("--gene_chunk_size", type = "integer", default = 100, help = "Number of genes per chunk (default: 100).")
 parser$add_argument("--intron_chunk_size", type = "integer", default = 1000, help = "Number of introns per chunk (default: 1000).")
+parser$add_argument("--min_intron_length_trimmed", type = "integer", required = TRUE,
+                    help = "Introns whose trimmed length (length_trimmed) is shorter than this are not modeled.")
 args <- parser$parse_args()
 
 
@@ -36,14 +38,25 @@ if (!dir.exists(intron_chunks_output_subfolder)) {
   dir.create(intron_chunks_output_subfolder, recursive = TRUE)
 }
 
+# Short trimmed introns are left out here rather than in preprocessing, so the threshold can change
+# without rerunning it. A gene is modeled only if one of its introns is left.
+long_enough_introns <- modelable_introns |>
+  semi_join(input_gene_names, by = "gene_id") |>
+  filter(length_trimmed >= args$min_intron_length_trimmed)
+
 modeled_genes <- modelable_genes |>
-  semi_join(input_gene_names, by = "gene_id")
+  semi_join(input_gene_names, by = "gene_id") |>
+  semi_join(long_enough_introns, by = "gene_id")
+
+message(sprintf(
+  "Trimmed length >= %d bp: %d of %d modelable introns of the selected genes kept, %d genes modeled.",
+  args$min_intron_length_trimmed, nrow(long_enough_introns),
+  nrow(modelable_introns |> semi_join(input_gene_names, by = "gene_id")), nrow(modeled_genes)))
 
 # Every intron of a modeled gene is here, plus introns of genes that were dropped by the gene
 # filter. gene_is_modeled separates the two, and replaces the gene_is_modelable column of the input
-# because the two differ by this run's gene selection.
-modeled_introns <- modelable_introns |>
-  semi_join(input_gene_names, by = "gene_id") |>
+# because the two differ by this run's gene selection and the length filter.
+modeled_introns <- long_enough_introns |>
   select(-any_of("gene_is_modelable")) |>
   mutate(gene_is_modeled = gene_id %in% modeled_genes$gene_id)
 

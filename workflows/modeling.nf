@@ -1,3 +1,7 @@
+// Introns shorter than this after trimming (length_trimmed, see compute_intron_trimming.py) are not
+// modeled: their coverage shape says little about the nascent fraction.
+def min_intron_length_trimmed() { 200 }
+
 process WriteDesignMetadata {
     publishDir "${params.outdir}/modeling/${params.model_run_id}/design_metadata", mode: 'copy'
 
@@ -74,6 +78,7 @@ process GetModeledGenes {
     --input_gene_names $gene_names \
     --modelable_genes $modelable_genes \
     --modelable_introns $modelable_introns \
+    --min_intron_length_trimmed ${min_intron_length_trimmed()} \
     --output_folder .
     """
 }
