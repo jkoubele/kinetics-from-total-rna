@@ -15,9 +15,9 @@ parser$add_argument("--bed_graph_plus",
 parser$add_argument("--bed_graph_minus",
                     required = TRUE,
                     help = "A .bedGraph.gz file with coverage for minus strand.")
-parser$add_argument("--introns_bed_file",
+parser$add_argument("--introns_tsv",
                     required = TRUE,
-                    help = "File with introns in .bed format.")
+                    help = "The introns.tsv file written by extract_genomic_features_from_gtf.R.")
 parser$add_argument("--introns_count_file",
                     required = TRUE,
                     help = "File with intron reads counts.")
@@ -40,8 +40,8 @@ parser$add_argument("--edge_margin",
 
 args <- parser$parse_args()
 
-introns <- read_tsv(args$introns_bed_file,
-                    col_names = c("chromosome", "start", "end", "name", "score", "strand"),
+introns <- read_tsv(args$introns_tsv,
+                    col_types = cols(chromosome = col_character(), strand = col_character()),
                     show_col_types = FALSE
 )
 
@@ -58,14 +58,14 @@ intron_count <- read_tsv(
   args$introns_count_file,
   show_col_types = FALSE
 )
-intron_count_lookup <- setNames(intron_count$count, intron_count$name)
+intron_count_lookup <- setNames(intron_count$count, intron_count$intron_id)
 
 output_rescaled_coverages <- matrix(
   0,
   nrow = nrow(introns),
   ncol = num_bins
 )
-rownames(output_rescaled_coverages) <- introns$name
+rownames(output_rescaled_coverages) <- introns$intron_id
 
 for (intron_number in seq_len(nrow(introns))) {
 
@@ -73,13 +73,13 @@ for (intron_number in seq_len(nrow(introns))) {
   start <- introns$start[intron_number]
   end <- introns$end[intron_number]
   strand <- introns$strand[intron_number]
-  intron_name <- introns$name[intron_number]
+  intron_name <- introns$intron_id[intron_number]
 
   if (intron_number %% 1000 == 0) {
     message(sprintf("[%s] Processed %d introns", Sys.time(), intron_number))
   }
 
-  # Trim `edge_margin` bp from each side before resampling. BED is 0-indexed
+  # Trim `edge_margin` bp from each side before resampling. The table is 0-indexed
   # half-open, window() is 1-indexed closed, so the full intron is
   # window(start + 1, end) and the trimmed region is window(start + 1 + edge_margin, end - edge_margin).
   trim_start <- start + 1 + edge_margin

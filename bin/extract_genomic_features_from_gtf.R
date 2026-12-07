@@ -5,8 +5,8 @@
 # We define an intron as a region of a gene that is not exonic in any of the gene's transcripts
 # (the gene range minus the union of its exons). This is conservative, so that reads from exons of
 # any isoform do not end up in the intron coverage. All introns are numbered 5' to 3' within each
-# gene, and then split into kept ones (introns.bed/.gtf) and blacklisted ones
-# (blacklisted_introns.bed/.gtf, with the reasons in the blacklist_reason attribute, separated by
+# gene, and then split into kept ones (introns.tsv/.gtf) and blacklisted ones
+# (blacklisted_introns.tsv/.gtf, with the reasons in the blacklist_reason column, separated by
 # semicolons when several apply):
 #
 # - overlapping_gene: the intron overlaps another gene on the same strand (listed in the
@@ -30,10 +30,16 @@
 # annotation does not fit the data well, a custom GTF (for example built from the splice
 # junctions observed in the samples) can be used instead.
 #
+# The TSVs are what the pipeline reads. Their columns are intron_id, gene_id, number_in_gene
+# (1 for the most 5' intron), chromosome, start, end, strand and length, with start and end
+# 0-based and end-exclusive, as in BED, so that length = end - start. The intron_id is
+# <gene_id>_<number_in_gene>, but nothing parses it: the gene and the position are read from
+# their own columns. The GTFs carry the same introns for genome browsers.
+#
 # We define a constitutive exon as a stretch of a gene that is exonic in every one of its
 # transcripts (the gene's exons cut into disjoint pieces, keeping the pieces shared by all
 # transcripts, at least --min_constitutive_exon_length bp long). They are written to
-# constitutive_exons.bed/.gtf for inspection only; nothing else in the pipeline reads them.
+# constitutive_exons.gtf for inspection only; nothing else in the pipeline reads them.
 
 library(argparse)
 library(rtracklayer)
@@ -230,6 +236,19 @@ introns$gene_id <- names(introns)
 names(introns) <- NULL
 
 
+# The intron table the pipeline reads, in 0-based end-exclusive coordinates (GRanges are 1-based
+# and end-inclusive).
+intron_table <- function(introns) {
+  data.frame(intron_id = introns$intron_id,
+             gene_id = introns$gene_id,
+             number_in_gene = introns$number_in_gene_5_to_3_prime,
+             chromosome = as.character(seqnames(introns)),
+             start = start(introns) - 1L,
+             end = end(introns),
+             strand = as.character(strand(introns)),
+             length = width(introns))
+}
+
 features_list <- list(
   introns = introns,
   constitutive_exons = constitutive_exons
@@ -263,8 +282,6 @@ for (feature_name in names(features_list)) {
   features$mid_relative_5_to_3_prime <- (features$mid - start(feature_genes)) / width(feature_genes)
   features$mid_relative_5_to_3_prime[mask_minus_strand] <- 1 - features$mid_relative_5_to_3_prime[mask_minus_strand]
 
-
-  features$score <- 0
   features <- sort(features)
 
 
@@ -272,7 +289,6 @@ for (feature_name in names(features_list)) {
     mcols(features)$constitutive_exon_id <- features$name
     features$type <- "constitutive_exon"
 
-    rtracklayer::export(features, file.path(output_folder, "constitutive_exons.bed"), format = "BED")
     rtracklayer::export(features, file.path(output_folder, "constitutive_exons.gtf"), format = "GTF")
 
   } else if (feature_name == "introns") {
@@ -348,9 +364,13 @@ for (feature_name in names(features_list)) {
       args$tss_blacklist_margin, sum(is_non_canonical_acceptor),
       args$canonical_acceptor_max_distance, length(kept_introns)))
 
-    rtracklayer::export(kept_introns, file.path(output_folder, "introns.bed"), format = "BED")
+    readr::write_tsv(intron_table(kept_introns), file.path(output_folder, "introns.tsv"))
+    readr::write_tsv(
+      cbind(intron_table(blacklisted_introns),
+            as.data.frame(mcols(blacklisted_introns)[, c("blacklist_reason", "overlapping_gene_id",
+                                                         "alt_tss_transcript")])),
+      file.path(output_folder, "blacklisted_introns.tsv"), na = "")
     rtracklayer::export(kept_introns, file.path(output_folder, "introns.gtf"), format = "GTF")
-    rtracklayer::export(blacklisted_introns, file.path(output_folder, "blacklisted_introns.bed"), format = "BED")
     rtracklayer::export(blacklisted_introns, file.path(output_folder, "blacklisted_introns.gtf"), format = "GTF")
   }
 

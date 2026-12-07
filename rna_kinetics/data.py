@@ -286,8 +286,10 @@ def load_gene_data_list(modeled_genes_file: Path,
 
     modeled_introns_df = pd.read_csv(modeled_introns_file, sep='\t')
 
+    # Each gene's introns in 5' to 3' order.
     gene_to_introns = (
         modeled_introns_df
+        .sort_values(['gene_id', 'number_in_gene'])
         .groupby("gene_id")["intron_id"]
         .agg(list)
         .to_dict()
@@ -309,11 +311,7 @@ def load_gene_data_list(modeled_genes_file: Path,
                              f'{modeled_introns_file}. Every modeled gene must have at least one '
                              f'modeled intron.')
 
-        # Sort introns by position in the gene
-        gene_intron_names = sorted(
-            gene_to_introns[gene_id],
-            key=lambda x: int(x.rsplit('_', maxsplit=1)[1]),
-        )
+        gene_intron_names = gene_to_introns[gene_id]
 
         exon_reads = torch.tensor(exon_row.values, dtype=MODEL_DTYPE)
         intron_reads = torch.tensor(intron_counts_df.loc[gene_intron_names].values, dtype=MODEL_DTYPE).T

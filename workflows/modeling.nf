@@ -1198,7 +1198,7 @@ process StratifiedIntronMetacoveragePlots {
     publishDir "${params.outdir}/modeling/${params.model_run_id}/stratified_intron_metacoverage_plots", mode: 'copy'
 
     input:
-    tuple path(coverage_parquet_files), path(introns_bed_file), path(gene_names_csv), path(samplesheet)
+    tuple path(coverage_parquet_files), path(introns_tsv), path(gene_names_csv), path(samplesheet)
     val design_formula
 
     output:
@@ -1208,7 +1208,7 @@ process StratifiedIntronMetacoveragePlots {
     """
     plot_intron_metacoverage.py \
         --coverage_data_folder . \
-        --introns_bed_file $introns_bed_file \
+        --introns_tsv $introns_tsv \
         --gene_names $gene_names_csv \
         --samplesheet $samplesheet \
         --design_formula "$design_formula"
@@ -1227,7 +1227,7 @@ workflow modeling_workflow {
     take:
         samplesheet_input
         gene_names_file_input
-        introns_bed_file_input
+        introns_tsv_input
         exon_counts_input
         intron_counts_input
         library_size_factors_input
@@ -1258,7 +1258,7 @@ workflow modeling_workflow {
 
         def stratified_plot_input = coverage_files_input
             .map { files -> tuple([files]) }
-            .combine(introns_bed_file_input)
+            .combine(introns_tsv_input)
             .combine(gene_names_file_input)
             .combine(samplesheet)
 

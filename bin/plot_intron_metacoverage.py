@@ -29,7 +29,7 @@ def plot_metacoverage(coverages_subset: dict[str, pd.DataFrame], introns_df: pd.
     intron_descriptor = f'{gene_set_label} introns' if gene_set_label else 'introns'
     output_folder.mkdir(exist_ok=True, parents=True)
 
-    introns_of_interest = set(introns_df['intron_name'])
+    introns_of_interest = set(introns_df['intron_id'])
     aggregated_coverage = sum(
         df[df.index.isin(introns_of_interest)].sum(axis=0).values
         for df in coverages_subset.values()
@@ -64,7 +64,7 @@ def plot_metacoverage(coverages_subset: dict[str, pd.DataFrame], introns_df: pd.
 
         introns_df_subset = introns_df[
             (length_threshold_lower <= introns_df['length']) & (introns_df['length'] <= length_threshold_upper)]
-        quantile_introns = set(introns_df_subset['intron_name'])
+        quantile_introns = set(introns_df_subset['intron_id'])
         quantile_coverage = sum(
             df[df.index.isin(quantile_introns)].sum(axis=0).values
             for df in coverages_subset.values()
@@ -110,10 +110,10 @@ if __name__ == "__main__":
                         type=Path,
                         required=True,
                         help='Path to the folder with .parquet files with intron coverage.')
-    parser.add_argument('--introns_bed_file',
+    parser.add_argument('--introns_tsv',
                         type=Path,
                         required=True,
-                        help='Path to the .bed files with introns.')
+                        help='Path to the introns.tsv file written by extract_genomic_features_from_gtf.R.')
     parser.add_argument('--gene_names',
                         type=Path,
                         required=True,
@@ -147,13 +147,10 @@ if __name__ == "__main__":
     genes_df = pd.read_csv(args.gene_names)
     genes_of_interest = set(genes_df['gene_id'])
 
-    introns_df = pd.read_csv(args.introns_bed_file,
+    introns_df = pd.read_csv(args.introns_tsv,
                              sep='\t',
-                             names=['chromosome', 'start', 'end', 'intron_name', 'score', 'strand'],
                              dtype={"chromosome": "string", "strand": "string"})
-    introns_df['gene'] = introns_df['intron_name'].apply(lambda x: x.split('_')[0])
-    introns_df['length'] = introns_df['end'] - introns_df['start']
-    introns_df = introns_df[introns_df['gene'].isin(genes_of_interest)]
+    introns_df = introns_df[introns_df['gene_id'].isin(genes_of_interest)]
 
     coverages_by_sample: dict[str, pd.DataFrame] = {}
     for file in tqdm(args.coverage_data_folder.iterdir(), desc='Loading coverage data'):

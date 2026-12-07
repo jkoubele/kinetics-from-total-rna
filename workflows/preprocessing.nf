@@ -46,13 +46,12 @@ process ExtractGenomicFeatures {
     val canonical_acceptor_max_distance
 
     output:
-        path('introns.bed'), emit: introns_bed_file
-        path('constitutive_exons.bed'), emit: constitutive_exons_bed_file
+        path('introns.tsv'), emit: introns_tsv
         path('introns.gtf'), emit: introns_gtf_file
         path('constitutive_exons.gtf'), emit: constitutive_exons_gtf_file
         // Published for inspection only (not used downstream); optional so the
         // precomputed-features branch, which doesn't produce them, doesn't fail.
-        path('blacklisted_introns.bed'), optional: true
+        path('blacklisted_introns.tsv'), optional: true
         path('blacklisted_introns.gtf'), optional: true
         // Written only when the GTF has no Ensembl_canonical tags, in which case introns ending at
         // a non-canonical acceptor are not blacklisted.
@@ -64,8 +63,7 @@ process ExtractGenomicFeatures {
     if (precomputed_genomic_features_dir) {
         log.info "Using provided genomic features directory: ${precomputed_genomic_features_dir}"
     """
-    cp ${precomputed_genomic_features_dir}/introns.bed .
-    cp ${precomputed_genomic_features_dir}/constitutive_exons.bed .
+    cp ${precomputed_genomic_features_dir}/introns.tsv .
     cp ${precomputed_genomic_features_dir}/introns.gtf .
     cp ${precomputed_genomic_features_dir}/constitutive_exons.gtf .
     cp ${precomputed_genomic_features_dir}/protein_coding_genes.csv .
@@ -218,7 +216,7 @@ process ExtractIntronicReads {
     tag "$sample"
 
     input:
-        tuple val(sample), path(bam_file), val(strand), val(is_paired), path(introns_bed_file)
+        tuple val(sample), path(bam_file), val(strand), val(is_paired), path(introns_tsv)
 
     output:
         tuple val(sample), path("intronic_reads_sorted.bam"), emit:  intronic_bam_files
@@ -230,7 +228,7 @@ process ExtractIntronicReads {
     """
     extract_intronic_reads.py \\
         --input_bam $bam_file \\
-        --intron_bed_file $introns_bed_file \\
+        --introns_tsv $introns_tsv \\
         --strandedness $strand \\
         --edge_margin ${edge_margin()} \\
         $paired_arg
@@ -342,7 +340,7 @@ process RescaleCoverage {
     tag "$sample"
 
     input:
-        tuple val(sample), path(bedgraph_file_plus), path(bedgraph_file_minus), path(intron_counts_file), path(introns_bed_file)
+        tuple val(sample), path(bedgraph_file_plus), path(bedgraph_file_minus), path(intron_counts_file), path(introns_tsv)
 
     output:
     path("${sample}.parquet"), emit: coverage_parquet_file
@@ -352,7 +350,7 @@ process RescaleCoverage {
     compute_rescaled_coverage.R \
         --bed_graph_plus $bedgraph_file_plus \
         --bed_graph_minus $bedgraph_file_minus \
-        --introns_bed_file $introns_bed_file \
+        --introns_tsv $introns_tsv \
         --output_file_basename $sample \
         --introns_count_file $intron_counts_file \
         --edge_margin ${edge_margin()}
@@ -363,7 +361,7 @@ process IntronMetacoveragePlots {
     publishDir "${params.outdir}/preprocessing/intron_metacoverage_plots", mode: 'copy'
 
     input:
-        tuple path(coverage_parquet_files), path(introns_bed_file), path(gene_names_csv)
+        tuple path(coverage_parquet_files), path(introns_tsv), path(gene_names_csv)
 
     output:
     path("*.png")
@@ -372,7 +370,7 @@ process IntronMetacoveragePlots {
     """
     plot_intron_metacoverage.py \
         --coverage_data_folder . \
-        --introns_bed_file $introns_bed_file \
+        --introns_tsv $introns_tsv \
         --gene_names $gene_names_csv \
         --gene_set_label 'protein-coding'
     """
@@ -407,7 +405,7 @@ process FindModelableGenes {
     publishDir "${params.outdir}/preprocessing/modelable_genes", mode: 'copy'
 
     input:
-        tuple path(exon_counts_tsv), path(intron_counts_tsv), path(all_genes_csv)
+        tuple path(exon_counts_tsv), path(intron_counts_tsv), path(all_genes_csv), path(introns_tsv)
 
     output:
     path("modelable_genes.tsv"), emit: modelable_genes
@@ -420,6 +418,7 @@ process FindModelableGenes {
         --exon_counts_tsv $exon_counts_tsv \
         --intron_counts_tsv $intron_counts_tsv \
         --all_genes_csv $all_genes_csv \
+        --introns_tsv $introns_tsv \
         --output_folder .
     """
 }
@@ -511,7 +510,7 @@ workflow preprocessing_workflow {
 
        def extracted_intronic_reads = aligned_bams.star_bam
        .join(samples.map { sample, r1, r2, strand, is_paired -> tuple(sample, strand, is_paired) })
-       .combine(genomic_features.introns_bed_file)
+       .combine(genomic_features.introns_tsv)
        | ExtractIntronicReads
 
        def exonic_fastq = samples
@@ -528,14 +527,14 @@ workflow preprocessing_workflow {
 
        def rescaled_coverage = bed_graph_coverage.bed_graph_files
        .join(extracted_intronic_reads.intron_read_counts)
-       .combine(genomic_features.introns_bed_file)| RescaleCoverage
+       .combine(genomic_features.introns_tsv)| RescaleCoverage
 
        def rescaled_coverage_combined = rescaled_coverage.collect()
 
        def metacoverage_plot_input = rescaled_coverage.coverage_parquet_file
        .collect()
        .map { files -> tuple([files]) }   //  Wrapping in an extra list prevents unwanted flattening behavior in .combine()
-       .combine(genomic_features.introns_bed_file)
+       .combine(genomic_features.introns_tsv)
        .combine(genomic_features.protein_coding_gene_names)
 
        IntronMetacoveragePlots(metacoverage_plot_input)
@@ -556,12 +555,13 @@ workflow preprocessing_workflow {
        def find_modelable_genes_input =  data_aggregation.exon_counts
        .combine(data_aggregation.intron_counts)
        .combine(genomic_features.all_genes)
+       .combine(genomic_features.introns_tsv)
 
        def modelable_genes_output = FindModelableGenes(find_modelable_genes_input)
 
     emit:
         gene_names_file          = genomic_features.protein_coding_gene_names
-        introns_bed_file         = genomic_features.introns_bed_file
+        introns_tsv              = genomic_features.introns_tsv
         exon_counts              = data_aggregation.exon_counts
         intron_counts            = data_aggregation.intron_counts
         library_size_factors     = data_aggregation.library_size_factors

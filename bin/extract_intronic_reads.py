@@ -110,10 +110,10 @@ if __name__ == "__main__":
                         type=Path,
                         required=True,
                         help='Path to the input .bam file.')
-    parser.add_argument('--intron_bed_file',
+    parser.add_argument('--introns_tsv',
                         type=Path,
                         required=True,
-                        help='Path to the .bed file with introns.')
+                        help='Path to the introns.tsv file written by extract_genomic_features_from_gtf.R.')
     parser.add_argument('--output_folder',
                         type=Path,
                         default='.')
@@ -166,16 +166,15 @@ if __name__ == "__main__":
 
     output_folder.mkdir(exist_ok=True, parents=True)
 
-    introns_df = pd.read_csv(args.intron_bed_file,
+    introns_df = pd.read_csv(args.introns_tsv,
                              sep='\t',
-                             names=['chromosome', 'start', 'end', 'name', 'score', 'strand'],
                              dtype={"chromosome": "string", "strand": "string"})
-    # Initialized for every intron in the BED, including any that are too short to
+    # Initialized for every intron in the table, including any that are too short to
     # survive the edge trim, so the final TSV always has a count entry for each intron.
-    read_counts = {name: 0 for name in introns_df['name']}
+    read_counts = {name: 0 for name in introns_df['intron_id']}
 
     introns_by_chrom_and_strand: dict[ChromAndStrand, list[Intron]] = defaultdict(list)
-    for name, chromosome, strand, start, end in zip(introns_df['name'],
+    for name, chromosome, strand, start, end in zip(introns_df['intron_id'],
                                                     introns_df['chromosome'],
                                                     introns_df['strand'],
                                                     introns_df['start'],
@@ -203,7 +202,7 @@ if __name__ == "__main__":
                     f"Overlapping introns detected:\n"
                     f"{intron_1.name=}, {intron_1.start=}, {intron_1.end=} \n"
                     f"{intron_2.name=}, {intron_2.start=}, {intron_2.end=} \n"
-                    f"Please provide a .bed file with non-overlapping introns."
+                    f"Please provide a table of non-overlapping introns."
                 )
 
     intron_starts_by_chrom_and_strand = {key: [intron.start for intron in value] for
@@ -276,7 +275,7 @@ if __name__ == "__main__":
 
     bam_input.close()
 
-    introns_df = introns_df.set_index('name', drop=False).drop(columns=['score'])
+    introns_df = introns_df.set_index('intron_id', drop=False)
     introns_df['count'] = pd.Series(read_counts)
     introns_df.to_csv(output_folder / 'intron_read_counts.tsv', sep='\t', index=False)
 
