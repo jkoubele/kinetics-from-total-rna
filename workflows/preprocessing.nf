@@ -3,6 +3,13 @@
 // (RescaleCoverage) so the two stay coupled.
 def edge_margin() { 10 }
 
+// Intron trimming (see compute_intron_trimming.py): the 5' trim is this quantile of the fragment
+// length, estimated from the paired-end samples, or the single-end default when there are none.
+// The 3' trim covers the branch point.
+def fragment_length_quantile() { 0.95 }
+def single_end_five_prime_trim() { 450 }
+def three_prime_trim() { 50 }
+
 process FastQC {
     tag "$sample"
     publishDir "${params.outdir}/preprocessing/FastQC", mode: 'copy'
@@ -290,6 +297,7 @@ process SalmonQuantification {
 
     output:
         tuple val(sample), path("${sample}.quant.sf"), emit: salmon_quant
+        tuple val(sample), val(is_paired), path("${sample}.fld.gz"), emit: fragment_length_distribution
         path("**")
 
     script:
@@ -302,6 +310,36 @@ process SalmonQuantification {
         -p ${task.cpus} \
         -o .
     mv quant.sf ${sample}.quant.sf
+    cp aux_info/fld.gz ${sample}.fld.gz
+    """
+}
+
+process ComputeIntronTrimming {
+    publishDir "${params.outdir}/preprocessing/intron_trimming", mode: 'copy'
+
+    input:
+        tuple val(sample_names), val(is_paired), path(fragment_length_files), path(introns_tsv)
+        val five_prime_trim
+
+    output:
+        path('introns_trimmed.tsv'), emit: introns_trimmed_tsv
+        path('introns_trimmed.gtf')
+        path('intron_trims.tsv')
+        path('fragment_length_quantiles.tsv')
+        path('intron_trimming_warning.txt'), optional: true, emit: warning
+
+    script:
+    def five_prime_trim_arg = five_prime_trim != '' ? "--five_prime_trim ${five_prime_trim}" : ''
+    """
+    compute_intron_trimming.py \
+        --introns_tsv $introns_tsv \
+        --sample_names ${sample_names.join(' ')} \
+        --is_paired ${is_paired.join(' ')} \
+        --fragment_length_files ${fragment_length_files.join(' ')} \
+        --fragment_length_quantile ${fragment_length_quantile()} \
+        --three_prime_trim ${three_prime_trim()} \
+        --single_end_five_prime_trim ${single_end_five_prime_trim()} \
+        $five_prime_trim_arg
     """
 }
 
@@ -438,6 +476,7 @@ workflow preprocessing_workflow {
         ignore_tx_version
         genomic_features_dir
         canonical_acceptor_max_distance
+        intron_five_prime_trim
 
     main:
         def gtf_channel = Channel.value(file(gtf_file))
@@ -521,6 +560,19 @@ workflow preprocessing_workflow {
 
        def salmon_quant_out = exonic_fastq.exonic_fastq
        .combine(salmon_index_channel) | SalmonQuantification
+
+       def intron_trimming_input = salmon_quant_out.fragment_length_distribution
+       .collect(flat: false).map { list_of_tuples ->
+            def list_of_tuples_sorted = list_of_tuples.sort { entry -> entry[0] }
+            tuple(list_of_tuples_sorted*.getAt(0),
+                  list_of_tuples_sorted*.getAt(1),
+                  list_of_tuples_sorted*.getAt(2))
+       }
+       .combine(genomic_features.introns_tsv)
+
+       def intron_trimming = ComputeIntronTrimming(intron_trimming_input,
+                                                   channel.value(intron_five_prime_trim ?: ''))
+       intron_trimming.warning.subscribe { warning_file -> log.warn warning_file.text.trim() }
 
        def bed_graph_coverage = extracted_intronic_reads.intronic_bed_files
        .combine(fai_index)| ComputeCoverage

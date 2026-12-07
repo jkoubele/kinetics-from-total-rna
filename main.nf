@@ -51,7 +51,8 @@ workflow {
             params.salmon_index,
             params.ignore_tx_version,
             params.genomic_features_dir,
-            params.canonical_acceptor_max_distance)
+            params.canonical_acceptor_max_distance,
+            params.intron_five_prime_trim)
     }
 
     if (['model', 'all'].contains(params.stage)) {
