@@ -825,6 +825,14 @@ def get_rna_kinetics_model_results(gene_data: GeneData,
                            state_dict_full_model=state_dict_model_full)
 
 
+class RegularizedFitStart(StrEnum):
+    """Starting point of a penalized refit, reported in its parameter table."""
+    # The unpenalized fit's estimate, i.e. a hot start.
+    UNPENALIZED_ESTIMATE = 'unpenalized_estimate'
+    # The model's own initialization, the one the unpenalized fit starts from.
+    DEFAULT_INITIALIZATION = 'default_initialization'
+
+
 def get_regularized_rna_kinetics_model_results(gene_data: GeneData,
                                                dataset_metadata: DatasetMetadata,
                                                intron_specific_lfc: bool,
@@ -871,33 +879,54 @@ def get_regularized_rna_kinetics_model_results(gene_data: GeneData,
         plug_in_coverage = PlugInCoverage.from_fits(plug_in_coverage_fits,
                                                     gene_data.intron_names,
                                                     intron_specific_lfc).to(device)
-    model_regularized = RNAKineticsModel(feature_names=dataset_metadata.feature_names,
-                                         intron_names=gene_data.intron_names,
-                                         intron_specific_lfc=intron_specific_lfc,
-                                         plug_in_coverage=plug_in_coverage).to(device)
-    model_regularized.load_state_dict(hot_start_state_dict)
-    if plug_in_coverage is not None:
-        model_regularized.set_plug_in_coverage(plug_in_coverage)
+
+    def build_model() -> RNAKineticsModel:
+        return RNAKineticsModel(feature_names=dataset_metadata.feature_names,
+                                intron_names=gene_data.intron_names,
+                                intron_specific_lfc=intron_specific_lfc,
+                                plug_in_coverage=plug_in_coverage).to(device)
 
     prior_precision = get_prior_precision(regularization_coefficients_df,
-                                          model_regularized.feature_names,
-                                          get_frozen_basis_ratios(model_regularized),
+                                          dataset_metadata.feature_names,
+                                          get_frozen_basis_ratios(build_model()),
                                           device)
 
-    optimizer_regularized = make_lbfgs_optimizer(model_regularized)
-    closure_regularized, evaluate_loss_regularized = _make_rna_kinetics_closures(
-        model_regularized, optimizer_regularized, gene_data, dataset_metadata,
-        prior_precision=prior_precision,
-    )
-    model_regularized, training_results_regularized = train_model(
-        model_regularized, optimizer_regularized, closure_regularized, evaluate_loss_regularized,
-    )
+    def fit_from(start: RegularizedFitStart) -> tuple[RNAKineticsModel, TrainingResults]:
+        model = build_model()
+        if start == RegularizedFitStart.UNPENALIZED_ESTIMATE:
+            model.load_state_dict(hot_start_state_dict)
+            if plug_in_coverage is not None:
+                model.set_plug_in_coverage(plug_in_coverage)
+        else:
+            model.initialize_parameters(gene_data, dataset_metadata.library_sizes,
+                                        dataset_metadata.design_matrix)
+        optimizer = make_lbfgs_optimizer(model)
+        closure, evaluate_loss = _make_rna_kinetics_closures(
+            model, optimizer, gene_data, dataset_metadata, prior_precision=prior_precision,
+        )
+        return train_model(model, optimizer, closure, evaluate_loss)
+
+    # Under the plug-in, the penalized objective given the frozen values and dispersions is that
+    # of a GLM plus a quadratic penalty, so convex, and the hot start reaches the optimum the
+    # default initialization does. Convexity does not keep a line search out of an overflow,
+    # though, and a refit that diverges is returned at its best finite point, which can be its
+    # start, the unpenalized estimate. So when the hot start diverges or stops short of
+    # convergence, the default initialization is fitted too and the lower penalized objective
+    # kept.
+    regularized_model_start = RegularizedFitStart.UNPENALIZED_ESTIMATE
+    model_regularized, training_results_regularized = fit_from(regularized_model_start)
+    if training_results_regularized.training_diverged or not training_results_regularized.converged:
+        model_fallback, training_results_fallback = fit_from(RegularizedFitStart.DEFAULT_INITIALIZATION)
+        if training_results_fallback.final_loss < training_results_regularized.final_loss:
+            regularized_model_start = RegularizedFitStart.DEFAULT_INITIALIZATION
+            model_regularized, training_results_regularized = model_fallback, training_results_fallback
 
     model_param_df = model_regularized.get_param_df()
     model_param_df['gene_name'] = gene_data.gene_name
     model_param_df['loss_regularized_model'] = training_results_regularized.final_loss
     model_param_df['training_diverged_regularized_model'] = training_results_regularized.training_diverged
     model_param_df['training_converged_regularized_model'] = training_results_regularized.converged
+    model_param_df['regularized_model_start'] = regularized_model_start
 
     ratio_lfc_df = get_ratio_lfc_df(
         model_regularized, parameter_covariance=None, with_standard_errors=False,
@@ -1247,14 +1276,6 @@ def get_global_rna_kinetics_model_results(
                            ratio_lfcs=ratio_lfc_df,
                            test_results=pd.DataFrame(test_results_list),
                            state_dict_full_model=full_state)
-
-
-class RegularizedFitStart(StrEnum):
-    """Starting point of a penalized refit, reported in its parameter table."""
-    # The unpenalized fit's estimate, i.e. a hot start.
-    UNPENALIZED_ESTIMATE = 'unpenalized_estimate'
-    # The model's own initialization, the one the unpenalized fit starts from.
-    DEFAULT_INITIALIZATION = 'default_initialization'
 
 
 def get_regularized_intron_coverage_model_results(
