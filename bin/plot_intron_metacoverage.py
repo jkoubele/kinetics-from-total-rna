@@ -58,12 +58,14 @@ def plot_metacoverage(coverages_subset: dict[str, pd.DataFrame], introns_df: pd.
     legend_handles = None
     axes = axes.flatten()
 
+    # Stratified by the trimmed length, which is the stretch the coverage bins span.
     for ax, quantile in zip(axes, range(1, 5)):
-        length_threshold_lower = np.quantile(introns_df['length'], (quantile - 1) / 4)
-        length_threshold_upper = np.quantile(introns_df['length'], quantile / 4)
+        length_threshold_lower = np.quantile(introns_df['length_trimmed'], (quantile - 1) / 4)
+        length_threshold_upper = np.quantile(introns_df['length_trimmed'], quantile / 4)
 
         introns_df_subset = introns_df[
-            (length_threshold_lower <= introns_df['length']) & (introns_df['length'] <= length_threshold_upper)]
+            (length_threshold_lower <= introns_df['length_trimmed'])
+            & (introns_df['length_trimmed'] <= length_threshold_upper)]
         quantile_introns = set(introns_df_subset['intron_id'])
         quantile_coverage = sum(
             df[df.index.isin(quantile_introns)].sum(axis=0).values
@@ -88,11 +90,11 @@ def plot_metacoverage(coverages_subset: dict[str, pd.DataFrame], introns_df: pd.
         ax.set_xlim(left=0, right=1.0)
         ordinal = special_ordinals.get(quantile, 'th')
         ax.set_title(
-            f"{quantile}{ordinal} length quantile ({int(length_threshold_lower)} - {int(length_threshold_upper)} bp) \n est. fraction transcribing = {pi:.2f}",
+            f"{quantile}{ordinal} trimmed length quantile ({int(length_threshold_lower)} - {int(length_threshold_upper)} bp) \n est. fraction transcribing = {pi:.2f}",
             fontsize=14)
         ax.ticklabel_format(axis='y', style='sci', scilimits=(0, 0))
 
-    fig.suptitle(f'Meta-coverages of {intron_descriptor} (stratified by intron length)', fontsize=18)
+    fig.suptitle(f'Meta-coverages of {intron_descriptor} (stratified by trimmed intron length)', fontsize=18)
     fig.legend(handles=legend_handles, loc='center left', bbox_to_anchor=(0.84, 0.5), frameon=False, fontsize=14)
     fig.subplots_adjust(left=0.08, right=0.82, top=0.87, bottom=0.08, hspace=0.35, wspace=0.25)
     fig.savefig(output_folder / 'introns_stratified_by_length.png', dpi=300, bbox_inches='tight')
@@ -113,7 +115,8 @@ if __name__ == "__main__":
     parser.add_argument('--introns_tsv',
                         type=Path,
                         required=True,
-                        help='Path to the introns.tsv file written by extract_genomic_features_from_gtf.R.')
+                        help='TSV of the introns to plot, with columns intron_id, gene_id and '
+                             'length_trimmed, e.g. modelable_introns.tsv or modeled_introns.tsv.')
     parser.add_argument('--gene_names',
                         type=Path,
                         required=True,
@@ -147,9 +150,7 @@ if __name__ == "__main__":
     genes_df = pd.read_csv(args.gene_names)
     genes_of_interest = set(genes_df['gene_id'])
 
-    introns_df = pd.read_csv(args.introns_tsv,
-                             sep='\t',
-                             dtype={"chromosome": "string", "strand": "string"})
+    introns_df = pd.read_csv(args.introns_tsv, sep='\t')
     introns_df = introns_df[introns_df['gene_id'].isin(genes_of_interest)]
 
     coverages_by_sample: dict[str, pd.DataFrame] = {}

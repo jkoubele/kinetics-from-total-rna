@@ -58,7 +58,6 @@ workflow {
     if (['model', 'all'].contains(params.stage)) {
         // Run modeling workflow
         def gene_names_file
-        def introns_tsv
         def exon_counts
         def intron_counts
         def library_size_factors
@@ -68,7 +67,6 @@ workflow {
         if (params.stage == 'model') {
             def preprocessing_output_subfolder = "preprocessing"
             gene_names_file        = Channel.value(file("${params.outdir}/${preprocessing_output_subfolder}/genomic_features/protein_coding_genes.csv"))
-            introns_tsv            = Channel.value(file("${params.outdir}/${preprocessing_output_subfolder}/genomic_features/introns.tsv"))
             exon_counts            = Channel.value(file("${params.outdir}/${preprocessing_output_subfolder}/aggregated_counts/exon_counts.tsv"))
             intron_counts          = Channel.value(file("${params.outdir}/${preprocessing_output_subfolder}/aggregated_counts/intron_counts.tsv"))
             library_size_factors   = Channel.value(file("${params.outdir}/${preprocessing_output_subfolder}/aggregated_counts/library_size_factors.tsv"))
@@ -81,7 +79,6 @@ workflow {
         if (params.stage == 'all') {
 
             gene_names_file        = preproc_out.gene_names_file
-            introns_tsv            = preproc_out.introns_tsv
             exon_counts            = preproc_out.exon_counts
             intron_counts          = preproc_out.intron_counts
             library_size_factors   = preproc_out.library_size_factors
@@ -103,7 +100,6 @@ workflow {
         modeling_workflow(
             params.samplesheet,
             gene_names_file,
-            introns_tsv,
             exon_counts,
             intron_counts,
             library_size_factors,

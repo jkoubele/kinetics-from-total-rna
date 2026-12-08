@@ -347,7 +347,7 @@ process IntronMetacoveragePlots {
     publishDir "${params.outdir}/preprocessing/intron_metacoverage_plots", mode: 'copy'
 
     input:
-        tuple path(coverage_parquet_files), path(introns_tsv), path(gene_names_csv)
+        tuple path(coverage_parquet_files), path(modelable_introns_tsv), path(gene_names_csv)
 
     output:
     path("*.png")
@@ -356,7 +356,7 @@ process IntronMetacoveragePlots {
     """
     plot_intron_metacoverage.py \
         --coverage_data_folder . \
-        --introns_tsv $introns_tsv \
+        --introns_tsv $modelable_introns_tsv \
         --gene_names $gene_names_csv \
         --gene_set_label 'protein-coding'
     """
@@ -526,14 +526,6 @@ workflow preprocessing_workflow {
 
        def rescaled_coverage_combined = rescaled_coverage.coverage_parquet_file.collect()
 
-       def metacoverage_plot_input = rescaled_coverage.coverage_parquet_file
-       .collect()
-       .map { files -> tuple([files]) }   //  Wrapping in an extra list prevents unwanted flattening behavior in .combine()
-       .combine(genomic_features.introns_tsv)
-       .combine(genomic_features.protein_coding_gene_names)
-
-       IntronMetacoveragePlots(metacoverage_plot_input)
-
        def data_aggregation =  salmon_quant_out.salmon_quant
        .join(rescaled_coverage.intron_read_counts)
        .collect(flat: false).map { list_of_tuples ->
@@ -554,9 +546,16 @@ workflow preprocessing_workflow {
 
        def modelable_genes_output = FindModelableGenes(find_modelable_genes_input)
 
+       def metacoverage_plot_input = rescaled_coverage.coverage_parquet_file
+       .collect()
+       .map { files -> tuple([files]) }   //  Wrapping in an extra list prevents unwanted flattening behavior in .combine()
+       .combine(modelable_genes_output.modelable_introns)
+       .combine(genomic_features.protein_coding_gene_names)
+
+       IntronMetacoveragePlots(metacoverage_plot_input)
+
     emit:
         gene_names_file          = genomic_features.protein_coding_gene_names
-        introns_tsv              = genomic_features.introns_tsv
         exon_counts              = data_aggregation.exon_counts
         intron_counts            = data_aggregation.intron_counts
         library_size_factors     = data_aggregation.library_size_factors

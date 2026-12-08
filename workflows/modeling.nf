@@ -1203,7 +1203,7 @@ process StratifiedIntronMetacoveragePlots {
     publishDir "${params.outdir}/modeling/${params.model_run_id}/stratified_intron_metacoverage_plots", mode: 'copy'
 
     input:
-    tuple path(coverage_parquet_files), path(introns_tsv), path(gene_names_csv), path(samplesheet)
+    tuple path(coverage_parquet_files), path(modeled_introns_tsv), path(gene_names_csv), path(samplesheet)
     val design_formula
 
     output:
@@ -1213,7 +1213,7 @@ process StratifiedIntronMetacoveragePlots {
     """
     plot_intron_metacoverage.py \
         --coverage_data_folder . \
-        --introns_tsv $introns_tsv \
+        --introns_tsv $modeled_introns_tsv \
         --gene_names $gene_names_csv \
         --samplesheet $samplesheet \
         --design_formula "$design_formula"
@@ -1232,7 +1232,6 @@ workflow modeling_workflow {
     take:
         samplesheet_input
         gene_names_file_input
-        introns_tsv_input
         exon_counts_input
         intron_counts_input
         library_size_factors_input
@@ -1261,14 +1260,6 @@ workflow modeling_workflow {
 
         def samplesheet = Channel.value(file(samplesheet_input))
 
-        def stratified_plot_input = coverage_files_input
-            .map { files -> tuple([files]) }
-            .combine(introns_tsv_input)
-            .combine(gene_names_file_input)
-            .combine(samplesheet)
-
-        StratifiedIntronMetacoveragePlots(stratified_plot_input, design_formula)
-
         def design_metadata = WriteDesignMetadata(design_formula,
                                                  contrasts,
                                                  use_plug_in_coverage,
@@ -1285,6 +1276,14 @@ workflow modeling_workflow {
                 .combine(modelable_genes_input)
                 .combine(modelable_introns_input)
         )
+
+        def stratified_plot_input = coverage_files_input
+            .map { files -> tuple([files]) }
+            .combine(modeled_genes.modeled_introns)
+            .combine(gene_names_file_input)
+            .combine(samplesheet)
+
+        StratifiedIntronMetacoveragePlots(stratified_plot_input, design_formula)
 
         // The coverage models have no read counts in their likelihood, so the dispersions are
         // estimated only where an RNA kinetics model will read them. They are estimated over
