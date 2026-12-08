@@ -21,6 +21,12 @@ genomic_features_dir: null # Optional path to a pre-computed genomic features fo
 # If genomic_features_dir is given, its introns are used as they are and this value is ignored.
 canonical_acceptor_max_distance: 50
 
+# bp trimmed from the 5' end of every intron, to remove the part where intron lariats lower the
+# coverage. If null, it is the 0.95 quantile of the fragment length, estimated from the paired-end
+# samples. Single-end reads do not show the fragment length, so with only single-end samples it is
+# a default of 450 bp; if the library's fragment length is known, its 0.95 quantile is better.
+intron_five_prime_trim: null
+
 star_index: null # Optional path to existing STAR index.
 salmon_index: null # Optional path to existing Salmon index.
 salmon_index_with_decoy: false  # If true, use decoy-aware Salmon indexing.

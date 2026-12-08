@@ -116,12 +116,15 @@ make_volcano_plots <- function(test_results, base_output_subfolder, lfc_col, lfc
       stopifnot(length(unique(plot_test_results$group_2)) <= 1)
 
       count_category <- function(category) sum(plot_test_results$category == category)
-      cat_text <- paste0("down: ", count_category("down"), " | ",
-                         "not significant: ", count_category("not_significant"), " | ",
-                         "up: ", count_category("up"))
-      if (num_not_testable > 0) {
-        cat_text <- paste0(cat_text, " | not testable: ", num_not_testable)
+      # Ordered as on the plot: down on the left, up on the right.
+      not_testable_text <- if (num_not_testable > 0) {
+        paste0(" (+", num_not_testable, " not testable)")
+      } else {
+        ""
       }
+      cat_text <- paste0("down: ", count_category("down"), " | ",
+                         "not significant: ", count_category("not_significant"), not_testable_text,
+                         " | ", "up: ", count_category("up"))
 
       group_1 <- plot_test_results |>
         summarize(v = if (all(is.na(group_1))) NA else first(group_1, default = NA)) |>

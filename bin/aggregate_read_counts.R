@@ -61,11 +61,10 @@ write_tsv(avg_isoform_length, file.path(output_folder, "avg_isoform_length.tsv")
 
 intron_counts_by_sample <- map2(sample_names, intron_counts_files, function(sample, file) {
   read_tsv(file) |>
-    select(name, count) |>
-    set_names(c("name", sample))
+    select(intron_id, count) |>
+    set_names(c("intron_id", sample))
 })
-intron_read_counts <- purrr::reduce(intron_counts_by_sample, full_join, by = "name") |>
-  dplyr::rename(intron_id = name)
+intron_read_counts <- purrr::reduce(intron_counts_by_sample, full_join, by = "intron_id")
 
 exon_read_counts <- exon_read_counts |> select(gene_id, all_of(sample_names))
 intron_read_counts <- intron_read_counts |> select(intron_id, all_of(sample_names))
