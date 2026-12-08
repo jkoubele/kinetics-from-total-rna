@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence
 
 import numpy as np
@@ -824,6 +825,14 @@ def get_rna_kinetics_model_results(gene_data: GeneData,
                            state_dict_full_model=state_dict_model_full)
 
 
+class RegularizedFitStart(StrEnum):
+    """Starting point of a penalized refit, reported in its parameter table."""
+    # The unpenalized fit's estimate, i.e. a hot start.
+    UNPENALIZED_ESTIMATE = 'unpenalized_estimate'
+    # The model's own initialization, the one the unpenalized fit starts from.
+    DEFAULT_INITIALIZATION = 'default_initialization'
+
+
 def get_regularized_rna_kinetics_model_results(gene_data: GeneData,
                                                dataset_metadata: DatasetMetadata,
                                                intron_specific_lfc: bool,
@@ -870,33 +879,54 @@ def get_regularized_rna_kinetics_model_results(gene_data: GeneData,
         plug_in_coverage = PlugInCoverage.from_fits(plug_in_coverage_fits,
                                                     gene_data.intron_names,
                                                     intron_specific_lfc).to(device)
-    model_regularized = RNAKineticsModel(feature_names=dataset_metadata.feature_names,
-                                         intron_names=gene_data.intron_names,
-                                         intron_specific_lfc=intron_specific_lfc,
-                                         plug_in_coverage=plug_in_coverage).to(device)
-    model_regularized.load_state_dict(hot_start_state_dict)
-    if plug_in_coverage is not None:
-        model_regularized.set_plug_in_coverage(plug_in_coverage)
+
+    def build_model() -> RNAKineticsModel:
+        return RNAKineticsModel(feature_names=dataset_metadata.feature_names,
+                                intron_names=gene_data.intron_names,
+                                intron_specific_lfc=intron_specific_lfc,
+                                plug_in_coverage=plug_in_coverage).to(device)
 
     prior_precision = get_prior_precision(regularization_coefficients_df,
-                                          model_regularized.feature_names,
-                                          get_frozen_basis_ratios(model_regularized),
+                                          dataset_metadata.feature_names,
+                                          get_frozen_basis_ratios(build_model()),
                                           device)
 
-    optimizer_regularized = make_lbfgs_optimizer(model_regularized)
-    closure_regularized, evaluate_loss_regularized = _make_rna_kinetics_closures(
-        model_regularized, optimizer_regularized, gene_data, dataset_metadata,
-        prior_precision=prior_precision,
-    )
-    model_regularized, training_results_regularized = train_model(
-        model_regularized, optimizer_regularized, closure_regularized, evaluate_loss_regularized,
-    )
+    def fit_from(start: RegularizedFitStart) -> tuple[RNAKineticsModel, TrainingResults]:
+        model = build_model()
+        if start == RegularizedFitStart.UNPENALIZED_ESTIMATE:
+            model.load_state_dict(hot_start_state_dict)
+            if plug_in_coverage is not None:
+                model.set_plug_in_coverage(plug_in_coverage)
+        else:
+            model.initialize_parameters(gene_data, dataset_metadata.library_sizes,
+                                        dataset_metadata.design_matrix)
+        optimizer = make_lbfgs_optimizer(model)
+        closure, evaluate_loss = _make_rna_kinetics_closures(
+            model, optimizer, gene_data, dataset_metadata, prior_precision=prior_precision,
+        )
+        return train_model(model, optimizer, closure, evaluate_loss)
+
+    # Under the plug-in, the penalized objective given the frozen values and dispersions is that
+    # of a GLM plus a quadratic penalty, so convex, and the hot start reaches the optimum the
+    # default initialization does. Convexity does not keep a line search out of an overflow,
+    # though, and a refit that diverges is returned at its best finite point, which can be its
+    # start, the unpenalized estimate. So when the hot start diverges or stops short of
+    # convergence, the default initialization is fitted too and the lower penalized objective
+    # kept.
+    regularized_model_start = RegularizedFitStart.UNPENALIZED_ESTIMATE
+    model_regularized, training_results_regularized = fit_from(regularized_model_start)
+    if training_results_regularized.training_diverged or not training_results_regularized.converged:
+        model_fallback, training_results_fallback = fit_from(RegularizedFitStart.DEFAULT_INITIALIZATION)
+        if training_results_fallback.final_loss < training_results_regularized.final_loss:
+            regularized_model_start = RegularizedFitStart.DEFAULT_INITIALIZATION
+            model_regularized, training_results_regularized = model_fallback, training_results_fallback
 
     model_param_df = model_regularized.get_param_df()
     model_param_df['gene_name'] = gene_data.gene_name
     model_param_df['loss_regularized_model'] = training_results_regularized.final_loss
     model_param_df['training_diverged_regularized_model'] = training_results_regularized.training_diverged
     model_param_df['training_converged_regularized_model'] = training_results_regularized.converged
+    model_param_df['regularized_model_start'] = regularized_model_start
 
     ratio_lfc_df = get_ratio_lfc_df(
         model_regularized, parameter_covariance=None, with_standard_errors=False,
@@ -1260,32 +1290,46 @@ def get_regularized_intron_coverage_model_results(
     dataset_metadata = dataset_metadata.to(device)
     regularization_coefficients_df = regularization_coefficients_df.set_index(['rate_ratio', 'feature_name'])
 
-    model_regularized = IntronCoverageModel(
-        feature_names=dataset_metadata.feature_names,
-        intron_names=input_data.intron_names,
-        intron_specific_lfc=intron_specific_lfc,
-    ).to(device)
-    model_regularized.load_state_dict(hot_start_state_dict)
-
     regularization_coefficients_elong_over_splice = torch.zeros((len(dataset_metadata.feature_names), 1)).to(device)
     for feature_index, feature_name in enumerate(dataset_metadata.feature_names):
         regularization_coefficients_elong_over_splice[feature_index] = regularization_coefficients_df.loc[
             (LFCParameter.ELONG_OVER_SPLICE, feature_name)]['lambda']
 
-    optimizer_regularized = make_lbfgs_optimizer(model_regularized)
-    closure_regularized, evaluate_loss_regularized = _make_intron_coverage_closures(
-        model_regularized, optimizer_regularized, coverage, dataset_metadata.design_matrix,
-        regularization_coefficients_elong_over_splice=regularization_coefficients_elong_over_splice,
-    )
-    model_regularized, training_results_regularized = train_model(
-        model_regularized, optimizer_regularized, closure_regularized, evaluate_loss_regularized,
-    )
+    def fit_from(start: RegularizedFitStart) -> tuple[IntronCoverageModel, TrainingResults]:
+        model = IntronCoverageModel(
+            feature_names=dataset_metadata.feature_names,
+            intron_names=input_data.intron_names,
+            intron_specific_lfc=intron_specific_lfc,
+        ).to(device)
+        if start == RegularizedFitStart.UNPENALIZED_ESTIMATE:
+            model.load_state_dict(hot_start_state_dict)
+        else:
+            model.initialize_parameters(coverage)
+        optimizer = make_lbfgs_optimizer(model)
+        closure, evaluate_loss = _make_intron_coverage_closures(
+            model, optimizer, coverage, dataset_metadata.design_matrix,
+            regularization_coefficients_elong_over_splice=regularization_coefficients_elong_over_splice,
+        )
+        return train_model(model, optimizer, closure, evaluate_loss)
+
+    # The penalized objective is not concave in the pi logits and is flat wherever pi saturates,
+    # since the sigmoid's derivative vanishes there, so LBFGS stops wherever it reaches such a
+    # region rather than at the optimum. Each start reaches one in some units: the unpenalized
+    # estimate often starts inside one, its logits saturated, and the penalty's first step then
+    # takes the LFC to zero across the range the coverage informs; the default initialization,
+    # with interior logits and a zero LFC, occasionally overshoots into one. The two rarely fail
+    # on the same unit, so both are fitted and the lower penalized objective is kept. A tie goes
+    # to the start listed first in RegularizedFitStart.
+    fits = {start: fit_from(start) for start in RegularizedFitStart}
+    regularized_model_start = min(fits, key=lambda start: fits[start][1].final_loss)
+    model_regularized, training_results_regularized = fits[regularized_model_start]
 
     model_param_df = model_regularized.get_param_df()
     model_param_df['gene_name'] = input_data.gene_name
     model_param_df['loss_regularized_model'] = training_results_regularized.final_loss
     model_param_df['training_diverged_regularized_model'] = training_results_regularized.training_diverged
     model_param_df['training_converged_regularized_model'] = training_results_regularized.converged
+    model_param_df['regularized_model_start'] = regularized_model_start
 
     # The same rule `IntronCoverageModel.get_param_df` follows, and it has to be: this table and
     # `model_parameters.tsv` are joined on `intron_name` by `merge_regularization.R`.
