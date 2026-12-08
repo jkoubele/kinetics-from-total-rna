@@ -322,7 +322,8 @@ process ComputeIntronTrimming {
 }
 
 process RescaleCoverage {
-    publishDir "${params.outdir}/preprocessing/rescaled_coverage", mode: 'copy'
+    publishDir "${params.outdir}/preprocessing/rescaled_coverage", mode: 'copy', pattern: '*.parquet'
+    publishDir "${params.outdir}/preprocessing/intron_read_counts", mode: 'copy', pattern: '*.intron_read_counts.tsv'
     tag "$sample"
 
     input:
