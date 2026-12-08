@@ -247,7 +247,8 @@ and filling it according to the comments. We will now discuss several parameter 
   for most other references. 
 
   Introns are taken from the annotation, as the parts of a gene that are not exonic in any of its transcripts.
-  Introns ending next to an alternative transcription start site, or more than ```canonical_acceptor_max_distance```
+  Introns overlapping another gene on the same strand, introns ending next to an alternative transcription start
+  site, or introns ending more than ```canonical_acceptor_max_distance```
   bp (50 by default) upstream of every 3' splice site of the gene's canonical transcript (*Ensembl_canonical* tag of
   Ensembl and Gencode GTFs), are left out; GTFs without the tag skip the second filter with a warning. See the header of
   [extract_genomic_features_from_gtf.R](bin/extract_genomic_features_from_gtf.R) for details.

@@ -8,6 +8,8 @@ parser <- ArgumentParser()
 parser$add_argument("--exon_counts_tsv", required = TRUE)
 parser$add_argument("--intron_counts_tsv", required = TRUE)
 parser$add_argument("--all_genes_csv", required = TRUE)
+parser$add_argument("--introns_trimmed_tsv", required = TRUE,
+                    help = "The introns_trimmed.tsv file written by compute_intron_trimming.py.")
 
 parser$add_argument("--output_folder", default = '.')
 
@@ -26,12 +28,21 @@ min_samples <- args$min_samples
 
 intron_counts_df <- read_tsv(args$intron_counts_tsv, show_col_types = FALSE)
 all_genes_df <- read_csv(args$all_genes_csv, show_col_types = FALSE)
+introns_df <- read_tsv(args$introns_trimmed_tsv, show_col_types = FALSE) |>
+  select(intron_id, gene_id, number_in_gene, length_trimmed)
 
 sample_columns <- setdiff(colnames(intron_counts_df), "intron_id")
 
+missing_introns <- setdiff(intron_counts_df$intron_id, introns_df$intron_id)
+if (length(missing_introns) > 0) {
+  stop(length(missing_introns), " introns of the count table are not in ", args$introns_trimmed_tsv,
+       ", for example ", missing_introns[1], ".")
+}
+
 intron_summary <- intron_counts_df |>
+  left_join(introns_df, by = "intron_id") |>
+  relocate(gene_id, number_in_gene, length_trimmed, .after = intron_id) |>
   mutate(
-    gene_id = sub("_[^_]+$", "", intron_id),
     num_intron_supporting_samples = rowSums(across(all_of(sample_columns)) >= min_count_introns),
     is_modelable = num_intron_supporting_samples >= min_samples,
     num_intron_reads = rowSums(across(all_of(sample_columns)))

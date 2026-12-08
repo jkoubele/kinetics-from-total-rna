@@ -1,7 +1,14 @@
-// bp trimmed from each intron edge. Shared between the intronic-read overlap
-// threshold (ExtractIntronicReads) and the coverage rescaling window
-// (RescaleCoverage) so the two stay coupled.
-def edge_margin() { 10 }
+// A fragment is intronic when its 3' end lies at least this many bp inside a kept intron (see
+// extract_intronic_reads.py). Both intron trims must be at least as long, so that the fragments
+// counted in a trimmed intron are among those removed before Salmon.
+def junction_padding() { 5 }
+
+// Intron trimming (see compute_intron_trimming.py): the 5' trim is this quantile of the fragment
+// length, estimated from the paired-end samples, or the single-end default when there are none.
+// The 3' trim covers the branch point.
+def fragment_length_quantile() { 0.95 }
+def single_end_five_prime_trim() { 450 }
+def three_prime_trim() { 50 }
 
 process FastQC {
     tag "$sample"
@@ -46,13 +53,12 @@ process ExtractGenomicFeatures {
     val canonical_acceptor_max_distance
 
     output:
-        path('introns.bed'), emit: introns_bed_file
-        path('constitutive_exons.bed'), emit: constitutive_exons_bed_file
+        path('introns.tsv'), emit: introns_tsv
         path('introns.gtf'), emit: introns_gtf_file
         path('constitutive_exons.gtf'), emit: constitutive_exons_gtf_file
         // Published for inspection only (not used downstream); optional so the
         // precomputed-features branch, which doesn't produce them, doesn't fail.
-        path('blacklisted_introns.bed'), optional: true
+        path('blacklisted_introns.tsv'), optional: true
         path('blacklisted_introns.gtf'), optional: true
         // Written only when the GTF has no Ensembl_canonical tags, in which case introns ending at
         // a non-canonical acceptor are not blacklisted.
@@ -64,8 +70,7 @@ process ExtractGenomicFeatures {
     if (precomputed_genomic_features_dir) {
         log.info "Using provided genomic features directory: ${precomputed_genomic_features_dir}"
     """
-    cp ${precomputed_genomic_features_dir}/introns.bed .
-    cp ${precomputed_genomic_features_dir}/constitutive_exons.bed .
+    cp ${precomputed_genomic_features_dir}/introns.tsv .
     cp ${precomputed_genomic_features_dir}/introns.gtf .
     cp ${precomputed_genomic_features_dir}/constitutive_exons.gtf .
     cp ${precomputed_genomic_features_dir}/protein_coding_genes.csv .
@@ -169,21 +174,6 @@ process PrepareTx2Gene {
     """
 }
 
-process CreateGenomeFastaIndex {
-    publishDir "${params.outdir}/preprocessing/genome_fai", mode: 'copy'
-
-    input:
-    path genome_fasta
-
-    output:
-    path("*.fai"), emit: genome_fai_file
-
-    script:
-    """
-    samtools faidx $genome_fasta
-    """
-}
-
 process STARAlign {
     publishDir { "${params.outdir}/preprocessing/STAR/${sample}" }, mode: 'copy'
     tag "$sample"
@@ -218,33 +208,25 @@ process ExtractIntronicReads {
     tag "$sample"
 
     input:
-        tuple val(sample), path(bam_file), val(strand), val(is_paired), path(introns_bed_file)
+        tuple val(sample), path(bam_file), val(strand), val(is_paired), path(introns_tsv)
 
     output:
         tuple val(sample), path("intronic_reads_sorted.bam"), emit:  intronic_bam_files
-        tuple val(sample), path("intronic_reads_plus_strand.bed.gz"), path("intronic_reads_minus_strand.bed.gz"),  emit:  intronic_bed_files
-        tuple val(sample), path("${sample}.intron_read_counts.tsv"), emit:  intron_read_counts
+        path("intronic_reads_sorted.bam.bai")
+        tuple val(sample), path("intronic_points_plus_strand.bedGraph.gz"), path("intronic_points_minus_strand.bedGraph.gz"), emit: intronic_points
 
     script:
     def paired_arg = is_paired ? "" : "--unpaired_sequencing"
     """
     extract_intronic_reads.py \\
         --input_bam $bam_file \\
-        --intron_bed_file $introns_bed_file \\
+        --introns_tsv $introns_tsv \\
         --strandedness $strand \\
-        --edge_margin ${edge_margin()} \\
+        --junction_padding ${junction_padding()} \\
         $paired_arg
 
-    mv intron_read_counts.tsv ${sample}.intron_read_counts.tsv
-
-    sort -k 1,1 -k 2,2n intronic_reads_plus_strand.bed > tmp_plus_strand.bed
-    mv tmp_plus_strand.bed intronic_reads_plus_strand.bed
-
-    sort -k 1,1 -k 2,2n intronic_reads_minus_strand.bed > tmp_minus_strand.bed
-    mv tmp_minus_strand.bed intronic_reads_minus_strand.bed
-
-    pigz -p ${task.cpus} -f intronic_reads_plus_strand.bed
-    pigz -p ${task.cpus} -f intronic_reads_minus_strand.bed
+    pigz -p ${task.cpus} -f intronic_points_plus_strand.bedGraph
+    pigz -p ${task.cpus} -f intronic_points_minus_strand.bedGraph
     """
 }
 
@@ -292,6 +274,7 @@ process SalmonQuantification {
 
     output:
         tuple val(sample), path("${sample}.quant.sf"), emit: salmon_quant
+        tuple val(sample), val(is_paired), path("${sample}.fld.gz"), emit: fragment_length_distribution
         path("**")
 
     script:
@@ -304,58 +287,59 @@ process SalmonQuantification {
         -p ${task.cpus} \
         -o .
     mv quant.sf ${sample}.quant.sf
+    cp aux_info/fld.gz ${sample}.fld.gz
     """
 }
 
-process ComputeCoverage {
-    publishDir { "${params.outdir}/preprocessing/bed_graph_intron_coverage/${sample}" }, mode: 'copy'
-    tag "$sample"
+process ComputeIntronTrimming {
+    publishDir "${params.outdir}/preprocessing/intron_trimming", mode: 'copy'
 
     input:
-        tuple val(sample), path(bed_file_plus), path(bed_file_minus), path(genome_fai_file)
+        tuple val(sample_names), val(is_paired), path(fragment_length_files), path(introns_tsv)
+        val five_prime_trim
 
     output:
-        tuple val(sample), path("coverage_plus.bedGraph.gz"), path("coverage_minus.bedGraph.gz"), emit: bed_graph_files
+        path('introns_trimmed.tsv'), emit: introns_trimmed_tsv
+        path('introns_trimmed.gtf')
+        path('intron_trims.tsv')
+        path('fragment_length_quantiles.tsv')
+        path('intron_trimming_warning.txt'), optional: true, emit: warning
 
     script:
+    def five_prime_trim_arg = five_prime_trim != '' ? "--five_prime_trim ${five_prime_trim}" : ''
     """
-    bedtools genomecov \
-        -bga \
-        -split \
-        -i $bed_file_plus \
-        -g $genome_fai_file \
-        > coverage_plus.bedGraph
-        pigz -p ${task.cpus} -f coverage_plus.bedGraph
-
-    bedtools genomecov \
-        -bga \
-        -split \
-        -i $bed_file_minus \
-        -g $genome_fai_file \
-        > coverage_minus.bedGraph
-        pigz -p ${task.cpus} -f coverage_minus.bedGraph
+    compute_intron_trimming.py \
+        --introns_tsv $introns_tsv \
+        --sample_names ${sample_names.join(' ')} \
+        --is_paired ${is_paired.join(' ')} \
+        --fragment_length_files ${fragment_length_files.join(' ')} \
+        --fragment_length_quantile ${fragment_length_quantile()} \
+        --three_prime_trim ${three_prime_trim()} \
+        --single_end_five_prime_trim ${single_end_five_prime_trim()} \
+        --junction_padding ${junction_padding()} \
+        $five_prime_trim_arg
     """
 }
 
 process RescaleCoverage {
-    publishDir "${params.outdir}/preprocessing/rescaled_coverage", mode: 'copy'
+    publishDir "${params.outdir}/preprocessing/rescaled_coverage", mode: 'copy', pattern: '*.parquet'
+    publishDir "${params.outdir}/preprocessing/intron_read_counts", mode: 'copy', pattern: '*.intron_read_counts.tsv'
     tag "$sample"
 
     input:
-        tuple val(sample), path(bedgraph_file_plus), path(bedgraph_file_minus), path(intron_counts_file), path(introns_bed_file)
+        tuple val(sample), path(bedgraph_file_plus), path(bedgraph_file_minus), path(introns_trimmed_tsv)
 
     output:
     path("${sample}.parquet"), emit: coverage_parquet_file
+    tuple val(sample), path("${sample}.intron_read_counts.tsv"), emit: intron_read_counts
 
     script:
     """
     compute_rescaled_coverage.R \
         --bed_graph_plus $bedgraph_file_plus \
         --bed_graph_minus $bedgraph_file_minus \
-        --introns_bed_file $introns_bed_file \
-        --output_file_basename $sample \
-        --introns_count_file $intron_counts_file \
-        --edge_margin ${edge_margin()}
+        --introns_trimmed_tsv $introns_trimmed_tsv \
+        --output_file_basename $sample
     """
 }
 
@@ -363,7 +347,7 @@ process IntronMetacoveragePlots {
     publishDir "${params.outdir}/preprocessing/intron_metacoverage_plots", mode: 'copy'
 
     input:
-        tuple path(coverage_parquet_files), path(introns_bed_file), path(gene_names_csv)
+        tuple path(coverage_parquet_files), path(modelable_introns_tsv), path(gene_names_csv)
 
     output:
     path("*.png")
@@ -372,7 +356,7 @@ process IntronMetacoveragePlots {
     """
     plot_intron_metacoverage.py \
         --coverage_data_folder . \
-        --introns_bed_file $introns_bed_file \
+        --introns_tsv $modelable_introns_tsv \
         --gene_names $gene_names_csv \
         --gene_set_label 'protein-coding'
     """
@@ -407,7 +391,7 @@ process FindModelableGenes {
     publishDir "${params.outdir}/preprocessing/modelable_genes", mode: 'copy'
 
     input:
-        tuple path(exon_counts_tsv), path(intron_counts_tsv), path(all_genes_csv)
+        tuple path(exon_counts_tsv), path(intron_counts_tsv), path(all_genes_csv), path(introns_trimmed_tsv)
 
     output:
     path("modelable_genes.tsv"), emit: modelable_genes
@@ -420,6 +404,7 @@ process FindModelableGenes {
         --exon_counts_tsv $exon_counts_tsv \
         --intron_counts_tsv $intron_counts_tsv \
         --all_genes_csv $all_genes_csv \
+        --introns_trimmed_tsv $introns_trimmed_tsv \
         --output_folder .
     """
 }
@@ -439,6 +424,7 @@ workflow preprocessing_workflow {
         ignore_tx_version
         genomic_features_dir
         canonical_acceptor_max_distance
+        intron_five_prime_trim
 
     main:
         def gtf_channel = Channel.value(file(gtf_file))
@@ -491,7 +477,6 @@ workflow preprocessing_workflow {
             }
 
         def tx2gene_out = PrepareTx2Gene(gtf_channel)
-        def fai_index = CreateGenomeFastaIndex(genome_fasta_channel).genome_fai_file
 
         def genomic_features = ExtractGenomicFeatures(
             gtf_channel,
@@ -511,7 +496,7 @@ workflow preprocessing_workflow {
 
        def extracted_intronic_reads = aligned_bams.star_bam
        .join(samples.map { sample, r1, r2, strand, is_paired -> tuple(sample, strand, is_paired) })
-       .combine(genomic_features.introns_bed_file)
+       .combine(genomic_features.introns_tsv)
        | ExtractIntronicReads
 
        def exonic_fastq = samples
@@ -523,25 +508,26 @@ workflow preprocessing_workflow {
        def salmon_quant_out = exonic_fastq.exonic_fastq
        .combine(salmon_index_channel) | SalmonQuantification
 
-       def bed_graph_coverage = extracted_intronic_reads.intronic_bed_files
-       .combine(fai_index)| ComputeCoverage
+       def intron_trimming_input = salmon_quant_out.fragment_length_distribution
+       .collect(flat: false).map { list_of_tuples ->
+            def list_of_tuples_sorted = list_of_tuples.sort { entry -> entry[0] }
+            tuple(list_of_tuples_sorted*.getAt(0),
+                  list_of_tuples_sorted*.getAt(1),
+                  list_of_tuples_sorted*.getAt(2))
+       }
+       .combine(genomic_features.introns_tsv)
 
-       def rescaled_coverage = bed_graph_coverage.bed_graph_files
-       .join(extracted_intronic_reads.intron_read_counts)
-       .combine(genomic_features.introns_bed_file)| RescaleCoverage
+       def intron_trimming = ComputeIntronTrimming(intron_trimming_input,
+                                                   channel.value(intron_five_prime_trim ?: ''))
+       intron_trimming.warning.subscribe { warning_file -> log.warn warning_file.text.trim() }
 
-       def rescaled_coverage_combined = rescaled_coverage.collect()
+       def rescaled_coverage = extracted_intronic_reads.intronic_points
+       .combine(intron_trimming.introns_trimmed_tsv) | RescaleCoverage
 
-       def metacoverage_plot_input = rescaled_coverage.coverage_parquet_file
-       .collect()
-       .map { files -> tuple([files]) }   //  Wrapping in an extra list prevents unwanted flattening behavior in .combine()
-       .combine(genomic_features.introns_bed_file)
-       .combine(genomic_features.protein_coding_gene_names)
-
-       IntronMetacoveragePlots(metacoverage_plot_input)
+       def rescaled_coverage_combined = rescaled_coverage.coverage_parquet_file.collect()
 
        def data_aggregation =  salmon_quant_out.salmon_quant
-       .join(extracted_intronic_reads.intron_read_counts)
+       .join(rescaled_coverage.intron_read_counts)
        .collect(flat: false).map { list_of_tuples ->
             def list_of_tuples_sorted = list_of_tuples.sort { it[0] }
             def sample_names = list_of_tuples_sorted*.getAt(0)
@@ -556,12 +542,20 @@ workflow preprocessing_workflow {
        def find_modelable_genes_input =  data_aggregation.exon_counts
        .combine(data_aggregation.intron_counts)
        .combine(genomic_features.all_genes)
+       .combine(intron_trimming.introns_trimmed_tsv)
 
        def modelable_genes_output = FindModelableGenes(find_modelable_genes_input)
 
+       def metacoverage_plot_input = rescaled_coverage.coverage_parquet_file
+       .collect()
+       .map { files -> tuple([files]) }   //  Wrapping in an extra list prevents unwanted flattening behavior in .combine()
+       .combine(modelable_genes_output.modelable_introns)
+       .combine(genomic_features.protein_coding_gene_names)
+
+       IntronMetacoveragePlots(metacoverage_plot_input)
+
     emit:
         gene_names_file          = genomic_features.protein_coding_gene_names
-        introns_bed_file         = genomic_features.introns_bed_file
         exon_counts              = data_aggregation.exon_counts
         intron_counts            = data_aggregation.intron_counts
         library_size_factors     = data_aggregation.library_size_factors
